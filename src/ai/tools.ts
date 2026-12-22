@@ -1,0 +1,741 @@
+import type OpenAI from 'openai';
+import { SandboxManifestSchema } from '../sandbox/manifest';
+import { registry } from '../sandbox/registry';
+import { queue } from '../sandbox/queue';
+
+export interface ToolHandler {
+  (args: Record<string, unknown>): Promise<{ ok: boolean; data?: unknown; error?: string }>;
+}
+
+export interface ToolDef {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  handler: ToolHandler;
+}
+
+const MAX_SCRIPT_BYTES = 50 * 1024;
+const MAX_OPFS_READ_BYTES = 8192;
+
+async function getOpfsRoot(): Promise<FileSystemDirectoryHandle> {
+  const nav = navigator as Navigator & {
+    storage?: { getDirectory?: () => Promise<FileSystemDirectoryHandle> };
+  };
+  if (!nav.storage || typeof nav.storage.getDirectory !== 'function') {
+    throw new Error('OPFS unavailable');
+  }
+  return nav.storage.getDirectory();
+}
+
+function splitPath(path: string): string[] {
+  return path.split('/').filter((p) => p.length > 0);
+}
+
+async function resolveDir(
+  root: FileSystemDirectoryHandle,
+  parts: string[],
+): Promise<FileSystemDirectoryHandle> {
+  let dir = root;
+  for (const part of parts) {
+    dir = await dir.getDirectoryHandle(part);
+  }
+  return dir;
+}
+
+const listSandboxesHandler: ToolHandler = async () => {
+  try {
+    const sandboxes = await registry.list();
+    return {
+      ok: true,
+      data: sandboxes.map((s) => ({
+        id: s.id,
+        name: s.name,
+        version: s.version,
+        description: s.description,
+        permissions: s.permissions,
+      })),
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const getSandboxHandler: ToolHandler = async (args) => {
+  try {
+    const { id } = (args ?? {}) as { id?: unknown };
+    if (typeof id !== 'string' || id.length === 0) {
+      return { ok: false, error: 'id is required and must be a non-empty string' };
+    }
+    const sb = await registry.get(id);
+    if (!sb) {
+      return { ok: false, error: 'sandbox not found: ' + id };
+    }
+    let script: string | null = null;
+    try {
+      script = await registry.getScript(sb.id, sb.version);
+    } catch {
+      /* leave null */
+    }
+    const scriptPreview = script ? script.slice(0, 4000) : null;
+    return {
+      ok: true,
+      data: {
+        ...sb,
+        script: scriptPreview,
+        scriptTruncated: script ? script.length > 4000 : false,
+      },
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const mountLocalFolderHandler: ToolHandler = async () => {
+  return {
+    ok: false,
+    error: 'not_available_via_tool',
+    hint:
+      'Ask the user to mount a folder via the Files drawer, then use ' +
+      'listOPFSFiles("local") to see its contents.',
+  } as { ok: boolean; data?: unknown; error?: string };
+};
+
+const copyLocalToOPFSHandler: ToolHandler = async () => {
+  return {
+    ok: false,
+    error: 'not_available_via_tool',
+    hint:
+      'User should use Files drawer to copy files. Then call listOPFSFiles to verify.',
+  } as { ok: boolean; data?: unknown; error?: string };
+};
+
+const listOPFSFilesHandler: ToolHandler = async (args) => {
+  try {
+    const { path } = (args ?? {}) as { path?: unknown };
+    if (typeof path !== 'string') {
+      return { ok: false, error: 'path is required and must be a string' };
+    }
+    const root = await getOpfsRoot();
+    const parts = splitPath(path);
+    let dir: FileSystemDirectoryHandle;
+    try {
+      dir = await resolveDir(root, parts);
+    } catch (e) {
+      const name = e instanceof Error ? e.name : '';
+      if (name === 'NotFoundError') {
+        return { ok: false, error: 'path not found: ' + path };
+      }
+      throw e;
+    }
+    const entries: { name: string; kind: 'file' | 'directory'; path: string }[] = [];
+    const prefix = parts.length > 0 ? parts.join('/') + '/' : '';
+    for await (const [name, handle] of (dir as any).entries()) {
+      entries.push({
+        name,
+        kind: handle.kind === 'directory' ? 'directory' : 'file',
+        path: prefix + name,
+      });
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    return { ok: true, data: entries };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const readOPFSFileHandler: ToolHandler = async (args) => {
+  try {
+    const { path, maxBytes } = (args ?? {}) as {
+      path?: unknown;
+      maxBytes?: unknown;
+    };
+    if (typeof path !== 'string' || path.length === 0) {
+      return { ok: false, error: 'path is required and must be a non-empty string' };
+    }
+    const limit =
+      typeof maxBytes === 'number' && maxBytes > 0
+        ? Math.floor(maxBytes)
+        : MAX_OPFS_READ_BYTES;
+    const root = await getOpfsRoot();
+    const parts = splitPath(path);
+    if (parts.length === 0) {
+      return { ok: false, error: 'path must point to a file' };
+    }
+    const fileName = parts[parts.length - 1];
+    const dirParts = parts.slice(0, -1);
+    let fileHandle: FileSystemFileHandle;
+    try {
+      const dir = await resolveDir(root, dirParts);
+      fileHandle = await dir.getFileHandle(fileName);
+    } catch (e) {
+      const name = e instanceof Error ? e.name : '';
+      if (name === 'NotFoundError') {
+        return { ok: false, error: 'file not found: ' + path };
+      }
+      throw e;
+    }
+    const file = await fileHandle.getFile();
+    const fullText = await file.text();
+    const content = fullText.slice(0, limit);
+    return {
+      ok: true,
+      data: {
+        path,
+        size: file.size,
+        truncated: content.length < fullText.length,
+        content,
+      },
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const RISKY_PERMISSIONS = new Set<string>([
+  'opfs:write',
+  'local:write',
+  'net:fetch',
+  'net:transcribe',
+  'ai:complete',
+]);
+
+const enqueueTaskHandler: ToolHandler = async (args) => {
+  try {
+    const { sandboxId, params, prompt, approved } = (args ?? {}) as {
+      sandboxId?: unknown;
+      params?: unknown;
+      prompt?: unknown;
+      approved?: unknown;
+    };
+    if (typeof sandboxId !== 'string' || sandboxId.length === 0) {
+      return { ok: false, error: 'sandboxId is required and must be a non-empty string' };
+    }
+    const sb = await registry.get(sandboxId);
+    if (!sb) {
+      return { ok: false, error: 'sandbox not found: ' + sandboxId };
+    }
+    const taskParams =
+      params && typeof params === 'object' && !Array.isArray(params)
+        ? (params as Record<string, unknown>)
+        : {};
+    const taskPrompt = typeof prompt === 'string' ? prompt : '';
+
+    const risky = sb.permissions.filter((p) => RISKY_PERMISSIONS.has(p));
+    if (risky.length > 0 && approved !== true) {
+      return {
+        ok: true,
+        data: {
+          requiresConfirmation: true,
+          action: 'run',
+          sandboxId,
+          params: taskParams,
+          prompt: taskPrompt,
+          permissions: sb.permissions,
+          riskyPermissions: risky,
+        },
+      };
+    }
+
+    const task = await queue.enqueue(sandboxId, taskParams, taskPrompt);
+    const exec = (window as any).__executor;
+    if (!exec || typeof exec.run !== 'function') {
+      return {
+        ok: false,
+        error: 'executor not available',
+        data: { taskId: task.id, status: 'pending' },
+      };
+    }
+    try {
+      await exec.run(task.id);
+    } catch (e) {
+      return {
+        ok: false,
+        error: 'executor.run failed: ' + (e instanceof Error ? e.message : String(e)),
+        data: { taskId: task.id },
+      };
+    }
+
+    const after = await queue.get(task.id);
+    if (!after) {
+      return { ok: false, error: 'task disappeared after run' };
+    }
+    if (after.status === 'done') {
+      return {
+        ok: true,
+        data: {
+          taskId: task.id,
+          status: 'done',
+          result: after.result ? JSON.parse(after.result) : null,
+        },
+      };
+    }
+    if (after.status === 'failed') {
+      return {
+        ok: false,
+        error: after.error || 'task failed',
+        data: { taskId: task.id, status: 'failed' },
+      };
+    }
+    return { ok: true, data: { taskId: task.id, status: after.status } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const getTaskStatusHandler: ToolHandler = async (args) => {
+  try {
+    const { taskId } = (args ?? {}) as { taskId?: unknown };
+    if (typeof taskId !== 'string' || taskId.length === 0) {
+      return { ok: false, error: 'taskId is required and must be a non-empty string' };
+    }
+    const t = await queue.get(taskId);
+    if (!t) {
+      return { ok: false, error: 'task not found: ' + taskId };
+    }
+    return { ok: true, data: t };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const cancelTaskHandler: ToolHandler = async (args) => {
+  try {
+    const { taskId } = (args ?? {}) as { taskId?: unknown };
+    if (typeof taskId !== 'string' || taskId.length === 0) {
+      return { ok: false, error: 'taskId is required and must be a non-empty string' };
+    }
+    const t = await queue.get(taskId);
+    if (!t) {
+      return { ok: false, error: 'task not found: ' + taskId };
+    }
+    await queue.cancel(taskId);
+    return { ok: true, data: { taskId, status: 'cancelled' } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const getActiveSandboxesHandler: ToolHandler = async () => {
+  try {
+    const all = await registry.list();
+    const tasks = await queue.list();
+    const activeIds = new Set(
+      tasks
+        .filter((t) => ['pending', 'claimed', 'running'].includes(t.status))
+        .map((t) => t.sandboxId),
+    );
+    return {
+      ok: true,
+      data: all
+        .filter((s) => activeIds.has(s.id))
+        .map((s) => ({ id: s.id, name: s.name })),
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const getRunningTasksHandler: ToolHandler = async () => {
+  try {
+    const tasks = await queue.list();
+    return {
+      ok: true,
+      data: tasks
+        .filter((t) => t.status === 'running')
+        .map((t) => ({
+          id: t.id,
+          sandboxId: t.sandboxId,
+          prompt: t.prompt,
+          progress: (t as any).progress,
+          updatedAt: t.updatedAt,
+        })),
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const BANNED_SCRIPT_PATTERNS: { pattern: RegExp; reason: string }[] = [
+  {
+    pattern: /\beval\s*\(/,
+    reason: 'eval() is forbidden — sandbox scripts must not JIT-eval code',
+  },
+  {
+    pattern: /\bnew\s+Function\s*\(/,
+    reason: 'new Function() is forbidden — same as eval',
+  },
+  {
+    pattern: /\bsetTimeout\s*\(\s*['"`]/,
+    reason: 'setTimeout with a string body is eval by another name',
+  },
+];
+
+const REMOTE_IMPORT_PATTERN = /\bimport\s*\(\s*['"`]https?:\/\//;
+
+const createSandboxHandler: ToolHandler = async (args) => {
+  const { manifest, script } = (args ?? {}) as {
+    manifest?: unknown;
+    script?: unknown;
+  };
+
+  if (!manifest || typeof manifest !== 'object') {
+    return { ok: false, error: 'manifest is required and must be an object' };
+  }
+  if (typeof script !== 'string' || script.length === 0) {
+    return { ok: false, error: 'script is required and must be a non-empty string' };
+  }
+
+  let parsed;
+  try {
+    parsed = SandboxManifestSchema.parse(manifest);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return { ok: false, error: 'manifest validation failed: ' + msg };
+  }
+
+  if (!Array.isArray(parsed.permissions) || parsed.permissions.length === 0) {
+    return {
+      ok: false,
+      error: 'manifest.permissions must declare at least one capability',
+    };
+  }
+
+  for (const { pattern, reason } of BANNED_SCRIPT_PATTERNS) {
+    if (pattern.test(script)) {
+      return { ok: false, error: 'script rejected: ' + reason };
+    }
+  }
+
+  if (REMOTE_IMPORT_PATTERN.test(script)) {
+    if (!parsed.permissions.includes('net:fetch')) {
+      return {
+        ok: false,
+        error:
+          'script has remote import() but manifest.permissions does not declare net:fetch',
+      };
+    }
+  }
+
+  if (script.length > MAX_SCRIPT_BYTES) {
+    return {
+      ok: false,
+      error:
+        'script exceeds ' +
+        MAX_SCRIPT_BYTES +
+        ' bytes (' +
+        script.length +
+        '); refuse to auto-register',
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      requiresConfirmation: true,
+      manifest: parsed,
+      script,
+      byteSize: script.length,
+      scriptLineCount: script.split('\n').length,
+    },
+  };
+};
+
+export const TOOLS: ToolDef[] = [
+  {
+    name: 'listSandboxes',
+    description:
+      'List all registered sandboxes. Returns an array of { id, name, version, ' +
+      'description, permissions }. Use the returned id with getSandbox, ' +
+      'enqueueTask, or getActiveSandboxes.',
+    parameters: { type: 'object', properties: {}, required: [] },
+    handler: listSandboxesHandler,
+  },
+  {
+    name: 'getSandbox',
+    description:
+      'Get the manifest for a sandbox by its id. Returns the full manifest ' +
+      '(id, name, description, version, entry, permissions, inputSchema) plus ' +
+      'the script source (truncated to ~4KB) and a scriptTruncated flag. Use ' +
+      'this to inspect what will actually run before enqueueing a task.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: {
+          type: 'string',
+          description: 'The sandbox id (slug) to look up.',
+        },
+      },
+      required: ['id'],
+    },
+    handler: getSandboxHandler,
+  },
+  {
+    name: 'createSandbox',
+    description:
+      'Author + register a new sandbox. Provide a complete manifest and an ' +
+      'ES module script. The manifest MUST include id, name, description, ' +
+      'version, entry, permissions (at least one, from the enum), and ' +
+      'inputSchema. The script MUST export the entry function as a NAMED ' +
+      'export with signature: export async function <entry>(ctx, params) { ... }.',
+    parameters: {
+      type: 'object',
+      properties: {
+        manifest: {
+          type: 'object',
+          description: 'Sandbox manifest per SandboxManifestSchema.',
+          properties: {
+            id: {
+              type: 'string',
+              description: 'Unique slug, lowercase, hyphens ok',
+            },
+            name: {
+              type: 'string',
+              description: 'Human display name',
+            },
+            description: {
+              type: 'string',
+              description: 'One-sentence purpose',
+            },
+            version: {
+              type: 'string',
+              description: 'Semver, e.g. "0.1.0"',
+            },
+            entry: {
+              type: 'string',
+              description: 'Exported function name; default "run"',
+            },
+            permissions: {
+              type: 'array',
+              description:
+                'REQUIRED. Must declare at least one. Values MUST be from the enum.',
+              items: {
+                type: 'string',
+                enum: [
+                  'opfs:read',
+                  'opfs:write',
+                  'local:read',
+                  'local:write',
+                  'net:fetch',
+                  'net:transcribe',
+                  'ai:complete',
+                ],
+              },
+              minItems: 1,
+            },
+            inputSchema: {
+              type: 'object',
+              description:
+                'JSON Schema for the params argument, or { type:"object", properties:{}, required:[] }',
+            },
+          },
+          required: [
+            'id',
+            'name',
+            'description',
+            'version',
+            'entry',
+            'permissions',
+            'inputSchema',
+          ],
+        },
+        script: {
+          type: 'string',
+          description:
+            'ES module source. Must export the entry function as a NAMED export. ' +
+            'Signature: export async function <entry>(ctx, params) { ... }. ' +
+            'ctx has: fs, fetch, progress, checkpoint, resumeData, params. ' +
+            'Return a JSON-serializable value.',
+        },
+      },
+      required: ['manifest', 'script'],
+    },
+    handler: createSandboxHandler,
+  },
+  {
+    name: 'mountLocalFolder',
+    description:
+      'NOT available via tool call — mounting a local folder requires a user ' +
+      'gesture (showDirectoryPicker). Returns { ok:false, error:"not_available_via_tool", ' +
+      'hint } directing the user to the Files drawer. After the user mounts, call ' +
+      'listOPFSFiles({ path: "local" }) to see its contents.',
+    parameters: { type: 'object', properties: {}, required: [] },
+    handler: mountLocalFolderHandler,
+  },
+  {
+    name: 'copyLocalToOPFS',
+    description:
+      'NOT available via tool call — copying from a mounted local folder requires ' +
+      'a persisted handle and user gesture. Returns { ok:false, ' +
+      'error:"not_available_via_tool", hint } directing the user to the Files ' +
+      'drawer. After the user copies, call listOPFSFiles to verify.',
+    parameters: {
+      type: 'object',
+      properties: {
+        handleId: { type: 'string' },
+        subpath: { type: 'string' },
+      },
+      required: ['handleId'],
+    },
+    handler: copyLocalToOPFSHandler,
+  },
+  {
+    name: 'listOPFSFiles',
+    description:
+      'List files and directories in an OPFS directory. Pass path (e.g. "local", ' +
+      '"sandboxes", or "" for the OPFS root). Returns an array of ' +
+      '{ name, kind: "file"|"directory", path } where path is the full path ' +
+      'usable with readOPFSFile.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description: 'OPFS directory path, e.g. "local" or "" for root.',
+        },
+      },
+      required: ['path'],
+    },
+    handler: listOPFSFilesHandler,
+  },
+  {
+    name: 'readOPFSFile',
+    description:
+      'Read the (truncated) text content of an OPFS file. Pass path (e.g. ' +
+      '"local/index.html") and optional maxBytes (default 8192). Returns ' +
+      '{ path, size, truncated, content }.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description: 'OPFS file path, e.g. "local/index.html".',
+        },
+        maxBytes: {
+          type: 'number',
+          description: 'Max bytes of content to return (default 8192).',
+        },
+      },
+      required: ['path'],
+    },
+    handler: readOPFSFileHandler,
+  },
+  {
+    name: 'enqueueTask',
+    description:
+      'Enqueue and run a task for a sandbox. Requires sandboxId (the sandbox ' +
+      'id/slug) and optional params (an object matching the sandbox ' +
+      'inputSchema). If the sandbox declares any risky permission ' +
+      '(opfs:write, local:write, net:fetch, net:transcribe, ai:complete) and ' +
+      'approved !== true, returns { requiresConfirmation: true, action: "run", ' +
+      'sandboxId, params, prompt, permissions, riskyPermissions } WITHOUT ' +
+      'enqueuing. Re-call with approved: true to actually run. Otherwise ' +
+      'enqueues, runs via the executor, and returns { taskId, status, result }.',
+    parameters: {
+      type: 'object',
+      properties: {
+        sandboxId: {
+          type: 'string',
+          description: 'The sandbox id (slug) to run the task in.',
+        },
+        params: {
+          type: 'object',
+          description:
+            'Arguments passed to the sandbox entry function; must match the ' +
+            'sandbox inputSchema. Defaults to {}.',
+        },
+        prompt: {
+          type: 'string',
+          description: 'Optional human-readable prompt/description for the task.',
+        },
+        approved: {
+          type: 'boolean',
+          description:
+            'Set true to confirm running a sandbox with risky permissions. ' +
+            'Omit or false to receive a requiresConfirmation response instead.',
+        },
+      },
+      required: ['sandboxId'],
+    },
+    handler: enqueueTaskHandler,
+  },
+  {
+    name: 'getTaskStatus',
+    description:
+      'Get status/progress/logs of a task by taskId. Returns status, progress, ' +
+      'and logs for the task returned by enqueueTask.',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: {
+          type: 'string',
+          description: 'The taskId returned by enqueueTask.',
+        },
+      },
+      required: ['taskId'],
+    },
+    handler: getTaskStatusHandler,
+  },
+  {
+    name: 'cancelTask',
+    description:
+      'Cancel a queued or running task by taskId. Returns whether the task was ' +
+      'cancelled.',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: {
+          type: 'string',
+          description: 'The taskId returned by enqueueTask.',
+        },
+      },
+      required: ['taskId'],
+    },
+    handler: cancelTaskHandler,
+  },
+  {
+    name: 'getActiveSandboxes',
+    description:
+      'List sandboxes that currently have tasks in pending, claimed, or running ' +
+      'status. Returns an array of { id, name }.',
+    parameters: { type: 'object', properties: {}, required: [] },
+    handler: getActiveSandboxesHandler,
+  },
+  {
+    name: 'getRunningTasks',
+    description:
+      'List tasks currently in running status. Returns an array of ' +
+      '{ id, sandboxId, prompt, progress, updatedAt }.',
+    parameters: { type: 'object', properties: {}, required: [] },
+    handler: getRunningTasksHandler,
+  },
+];
+
+export function getTool(name: string): ToolDef | undefined {
+  return TOOLS.find((t) => t.name === name);
+}
+
+export function toOpenAITools(): OpenAI.Chat.Completions.ChatCompletionTool[] {
+  return TOOLS.map((t) => ({
+    type: 'function' as const,
+    function: {
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    },
+  }));
+}
+
+export async function runTool(
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+  const tool = getTool(name);
+  if (!tool) {
+    return { ok: false, error: `unknown tool: ${name}` };
+  }
+  try {
+    return await tool.handler(args);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}

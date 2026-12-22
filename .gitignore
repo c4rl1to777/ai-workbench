@@ -1,0 +1,16 @@
+node_modules/
+dist/
+dist-ssr/
+*.local
+.DS_Store
+.idea/
+.vscode/
+*.swp
+.backups/
+proposals/
+responses/
+applied/
+test/
+test.ast.md
+*.log
+npm-debug.log*

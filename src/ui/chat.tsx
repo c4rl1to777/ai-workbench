@@ -1,0 +1,431 @@
+import { useRef, useState } from 'preact/hooks';
+import { runBridge } from '../ai/bridge';
+import { runTool } from '../ai/tools';
+import { SandboxPreview } from './sandbox-preview';
+import { registry } from '../sandbox/registry';
+import type { SandboxManifest } from '../sandbox/manifest';
+
+export interface ChatToolCall {
+  name: string;
+  args: unknown;
+  result: unknown;
+  confirmation?: 'pending' | 'installed' | 'rejected';
+  installedId?: string;
+}
+
+export interface ChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  toolCalls?: ChatToolCall[];
+}
+
+const RISKY_PERMISSIONS = new Set<string>([
+  'opfs:write',
+  'local:write',
+  'net:fetch',
+  'net:transcribe',
+  'ai:complete',
+]);
+
+interface RunApprovalCardProps {
+  sandboxId: string;
+  permissions: string[];
+  riskyPermissions: string[];
+  params: Record<string, unknown>;
+  prompt: string;
+  onApprove: () => void;
+  onReject: () => void;
+}
+
+function RunApprovalCard(props: RunApprovalCardProps) {
+  const {
+    sandboxId,
+    permissions,
+    riskyPermissions,
+    params,
+    prompt,
+    onApprove,
+    onReject,
+  } = props;
+  const riskySet = new Set(
+    riskyPermissions.length > 0
+      ? riskyPermissions
+      : permissions.filter((p) => RISKY_PERMISSIONS.has(p)),
+  );
+  const paramsJson = JSON.stringify(params ?? {}, null, 2);
+  const paramsDisplay =
+    paramsJson.length > 300 ? paramsJson.slice(0, 300) + '…' : paramsJson;
+  return (
+    <div class="run-approval-card">
+      <div class="run-approval-header">
+        Sandbox {sandboxId} declares risky permissions:
+      </div>
+      <div class="run-approval-permissions">
+        {permissions.map((p) => (
+          <span
+            key={p}
+            class={
+              riskySet.has(p)
+                ? 'perm-badge perm-badge-risky'
+                : 'perm-badge'
+            }
+          >
+            {p}
+          </span>
+        ))}
+      </div>
+      {prompt && <div class="run-approval-prompt">{prompt}</div>}
+      <pre class="run-approval-params">{paramsDisplay}</pre>
+      <div class="run-approval-actions">
+        <button type="button" class="btn-run" onClick={onApprove}>
+          Run
+        </button>
+        <button type="button" class="btn-reject" onClick={onReject}>
+          Reject
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function ChatPanel() {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [inputText, setInputText] = useState<string>('');
+  const [isStreaming, setIsStreaming] = useState<boolean>(false);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const updateToolCallConfirmation = (
+    msgIdx: number,
+    callIdx: number,
+    patch: Partial<ChatToolCall>,
+  ) => {
+    setMessages((prev) => {
+      const next = prev.slice();
+      const msg = next[msgIdx];
+      if (!msg || !msg.toolCalls) return prev;
+      const calls = msg.toolCalls.slice();
+      calls[callIdx] = { ...calls[callIdx], ...patch };
+      next[msgIdx] = { ...msg, toolCalls: calls };
+      return next;
+    });
+  };
+
+  const handleInstall = async (msgIdx: number, callIdx: number) => {
+    const msg = messages[msgIdx];
+    const call = msg?.toolCalls?.[callIdx];
+    const data = (call?.result as { data?: Record<string, unknown> } | undefined)
+      ?.data;
+    if (!data) return;
+    const manifest = data.manifest as SandboxManifest;
+    const script = data.script as string;
+    try {
+      const installed = await registry.register({ manifest, script });
+      updateToolCallConfirmation(msgIdx, callIdx, {
+        confirmation: 'installed',
+        installedId: installed.id,
+      });
+    } catch (err) {
+      const m = err instanceof Error ? err.message : String(err);
+      updateToolCallConfirmation(msgIdx, callIdx, {
+        confirmation: 'rejected',
+        installedId: `error: ${m}`,
+      });
+    }
+  };
+
+  const handleReject = (msgIdx: number, callIdx: number) => {
+    updateToolCallConfirmation(msgIdx, callIdx, { confirmation: 'rejected' });
+  };
+
+  const handleRunApprove = async (msgIdx: number, callIdx: number) => {
+    const msg = messages[msgIdx];
+    const call = msg?.toolCalls?.[callIdx];
+    const data = (call?.result as { data?: Record<string, unknown> } | undefined)
+      ?.data;
+    if (!data) return;
+    const sandboxId = data.sandboxId as string;
+    const params = (data.params as Record<string, unknown>) ?? {};
+    const prompt = (data.prompt as string) ?? '';
+    try {
+      const res = await runTool('enqueueTask', {
+        sandboxId,
+        params,
+        prompt,
+        approved: true,
+      });
+      updateToolCallConfirmation(msgIdx, callIdx, {
+        result: res,
+        confirmation: 'installed',
+      });
+    } catch (err) {
+      const m = err instanceof Error ? err.message : String(err);
+      updateToolCallConfirmation(msgIdx, callIdx, {
+        result: { ok: false, error: m },
+        confirmation: 'rejected',
+      });
+    }
+  };
+
+  const scrollToBottom = () => {
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
+
+  const appendDeltaToLastAssistant = (delta: string) => {
+    setMessages((prev) => {
+      const next = prev.slice();
+      for (let i = next.length - 1; i >= 0; i -= 1) {
+        if (next[i].role === 'assistant') {
+          next[i] = { ...next[i], content: next[i].content + delta };
+          break;
+        }
+      }
+      return next;
+    });
+    scrollToBottom();
+  };
+
+  const appendToolCallToLastAssistant = (call: ChatToolCall) => {
+    setMessages((prev) => {
+      const next = prev.slice();
+      for (let i = next.length - 1; i >= 0; i -= 1) {
+        if (next[i].role === 'assistant') {
+          const existing = next[i].toolCalls ?? [];
+          next[i] = { ...next[i], toolCalls: [...existing, call] };
+          console.log(
+            'toolCall appended:',
+            call.name,
+            'total now:',
+            next[i].toolCalls!.length,
+          );
+          break;
+        }
+      }
+      return next;
+    });
+  };
+
+  const updateLastToolCall = (name: string, result: unknown) => {
+    setMessages((prev) => {
+      const next = prev.slice();
+      for (let i = next.length - 1; i >= 0; i -= 1) {
+        if (next[i].role === 'assistant' && next[i].toolCalls) {
+          const calls = next[i].toolCalls!.slice();
+          for (let j = calls.length - 1; j >= 0; j -= 1) {
+            if (calls[j].name === name && calls[j].result === 'pending') {
+              calls[j] = { ...calls[j], result };
+              break;
+            }
+          }
+          next[i] = { ...next[i], toolCalls: calls };
+          break;
+        }
+      }
+      return next;
+    });
+  };
+
+  const send = async () => {
+    const text = inputText.trim();
+    if (!text || isStreaming) return;
+
+    const history = messages.map((m) => ({ role: m.role, content: m.content }));
+
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', content: text },
+      { role: 'assistant', content: '' },
+    ]);
+    setInputText('');
+    setIsStreaming(true);
+    scrollToBottom();
+
+    try {
+      const result = await runBridge(text, {
+        history,
+        onDelta: (d) => appendDeltaToLastAssistant(d),
+        onToolCall: (name, args) =>
+          appendToolCallToLastAssistant({ name, args, result: 'pending' }),
+        onToolResult: (name, res) => updateLastToolCall(name, res),
+      });
+
+      setMessages((prev) => {
+        const next = prev.slice();
+        for (let i = next.length - 1; i >= 0; i -= 1) {
+          if (next[i].role === 'assistant') {
+            const prevCalls = next[i].toolCalls ?? [];
+            const finalCalls = result.toolCalls.map((c) => ({
+              name: c.name,
+              args: c.args,
+              result: c.result,
+            }));
+            // Preserve any confirmation state already set on matching calls
+            const merged = finalCalls.map((fc, k) => {
+              const existing = prevCalls[k];
+              if (
+                existing &&
+                existing.name === fc.name &&
+                existing.confirmation
+              ) {
+                return {
+                  ...fc,
+                  confirmation: existing.confirmation,
+                  installedId: existing.installedId,
+                };
+              }
+              return fc;
+            });
+            next[i] = {
+              ...next[i],
+              content: result.content,
+              toolCalls: merged,
+            };
+            break;
+          }
+        }
+        return next;
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setMessages((prev) => {
+        const next = prev.slice();
+        for (let i = next.length - 1; i >= 0; i -= 1) {
+          if (next[i].role === 'assistant') {
+            next[i] = { ...next[i], content: `Error: ${msg}` };
+            break;
+          }
+        }
+        return next;
+      });
+    } finally {
+      setIsStreaming(false);
+      scrollToBottom();
+    }
+  };
+
+  const onKeyDown = (ev: KeyboardEvent) => {
+    if (ev.key === 'Enter' && !ev.shiftKey) {
+      ev.preventDefault();
+      void send();
+    }
+  };
+
+  const clearChat = () => {
+    if (isStreaming) return;
+    setMessages([]);
+  };
+
+  return (
+    <div class="chat-panel">
+      <div class="chat-toolbar">
+        <button type="button" onClick={clearChat} disabled={isStreaming}>
+          Clear
+        </button>
+      </div>
+      <div class="chat-messages" ref={listRef}>
+        {messages.map((m, idx) => (
+          <div key={idx} class={`chat-msg chat-msg-${m.role}`}>
+            <div class="chat-bubble">{m.content}</div>
+            {m.toolCalls && m.toolCalls.length > 0 && (
+              <div class="chat-toolcalls">
+                {m.toolCalls.map((tc, j) => {
+                  const resultData = (
+                    tc.result as { data?: Record<string, unknown> } | undefined
+                  )?.data;
+                  const needsConfirm =
+                    tc.name === 'createSandbox' &&
+                    resultData?.requiresConfirmation === true;
+                  const needsRunConfirm =
+                    tc.name === 'enqueueTask' &&
+                    resultData?.requiresConfirmation === true &&
+                    resultData?.action === 'run';
+                  const confirmation = tc.confirmation ?? 'pending';
+                  return (
+                    <div key={j} class="chat-toolcall-wrapper">
+                      <details class="chat-toolcall">
+                        <summary>
+                          {tc.name}({JSON.stringify(tc.args).slice(0, 60)})
+                        </summary>
+                        <pre>args: {JSON.stringify(tc.args, null, 2)}</pre>
+                        <pre>
+                          result:{' '}
+                          {JSON.stringify(tc.result, null, 2).slice(0, 500)}
+                        </pre>
+                      </details>
+                      {needsConfirm && confirmation === 'pending' && (
+                        <SandboxPreview
+                          manifest={resultData!.manifest as SandboxManifest}
+                          script={resultData!.script as string}
+                          byteSize={resultData!.byteSize as number}
+                          scriptLineCount={
+                            resultData!.scriptLineCount as number
+                          }
+                          onInstall={() => void handleInstall(idx, j)}
+                          onReject={() => handleReject(idx, j)}
+                        />
+                      )}
+                      {needsConfirm && confirmation === 'installed' && (
+                        <div class="chat-toolcall-status">
+                          installed ✓ {tc.installedId}
+                        </div>
+                      )}
+                      {needsConfirm && confirmation === 'rejected' && (
+                        <div class="chat-toolcall-status">
+                          rejected by user
+                        </div>
+                      )}
+                      {needsRunConfirm && confirmation === 'pending' && (
+                        <RunApprovalCard
+                          sandboxId={resultData!.sandboxId as string}
+                          permissions={
+                            (resultData!.permissions as string[]) ?? []
+                          }
+                          riskyPermissions={
+                            (resultData!.riskyPermissions as string[]) ?? []
+                          }
+                          params={
+                            (resultData!.params as Record<string, unknown>) ??
+                            {}
+                          }
+                          prompt={(resultData!.prompt as string) ?? ''}
+                          onApprove={() => void handleRunApprove(idx, j)}
+                          onReject={() => handleReject(idx, j)}
+                        />
+                      )}
+                      {needsRunConfirm && confirmation === 'installed' && (
+                        <div class="chat-toolcall-status">
+                          ran ✓{' '}
+                          {JSON.stringify(
+                            (tc.result as { data?: unknown } | undefined)?.data,
+                          ).slice(0, 300)}
+                        </div>
+                      )}
+                      {needsRunConfirm && confirmation === 'rejected' && (
+                        <div class="chat-toolcall-status">
+                          rejected by user
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ))}
+        {isStreaming && <div class="chat-loading">…</div>}
+      </div>
+      <div class="chat-input">
+        <textarea
+          value={inputText}
+          onInput={(e) => setInputText((e.target as HTMLTextAreaElement).value)}
+          onKeyDown={onKeyDown}
+          placeholder="Message…"
+          rows={2}
+        />
+        <button type="button" onClick={() => void send()} disabled={isStreaming}>
+          Send
+        </button>
+      </div>
+    </div>
+  );
+}
