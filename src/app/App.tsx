@@ -42,7 +42,7 @@ export function App() {
       </main>
       {sandboxesOpen && (
         <div class="sandboxes-drawer">
-          <SandboxesPanel />
+          <SandboxesPanel onClose={() => setSandboxesOpen(false)} />
         </div>
       )}
       <FilesDrawer open={filesOpen} onClose={() => setFilesOpen(false)} />

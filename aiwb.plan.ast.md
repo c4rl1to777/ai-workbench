@@ -119,217 +119,48 @@
 
 ### GLOBAL {state-global-0001}
 > current_phase: aiwb-phase-0006
-> ai_focus: Final docs round — replace with draft content
-> iteration_goal: PWA installable, docs complete, all phases done. Tag v1.0.
+> ai_focus: "v1.0.1 polish: Sandboxes close button + elapsed time format"
+> iteration_goal: Add close button to SandboxesPanel (matches FilesDrawer). Fix elapsed formatting for subsecond tasks. Keep interrupted elapsed as-is (or improve if simple).
 > iteration_instructions: |
-  FINAL DOCS ROUND. Previous attempt produced identical content (README skipped
-  as no-change). Please REPLACE both files with the draft content below,
-  verbatim.
+  POLISH ROUND (v1.0.1). Two small UI fixes.
   
-  README.md — replace entire file with this content (~2.5 KB):
+  1. Sandboxes drawer close button (src/ui/sandboxes.tsx + src/app/App.tsx):
   
-  # AI Workbench
+     Currently SandboxesPanel renders a header with 'Refresh' and 'Install seeds'
+     but no close button. Files drawer has one (×) that calls onClose.
   
-  Local-first AI workbench: chat with DeepSeek to author sandboxes, run
-  WASM compute locally, and manage durable tasks — all in the browser.
-  File bytes stay on-device; only chat + approved net:* endpoints leave.
+     Fix:
+     - SandboxesPanel accepts onClose?: () => void prop
+     - Renders a × button in the panel header (before Refresh) that calls onClose
+     - App.tsx passes onClose={() => setSandboxesOpen(false)} when mounting it
   
-  ## Quickstart
+     Style the × button to match the Files drawer's × button (same class if
+     possible so CSS covers both).
   
-      npm install
-      npm run dev
-      # open http://localhost:5173 in a modern browser (Chrome/Edge/Firefox)
+  2. Task elapsed time formatting (src/ui/tasks.tsx):
   
-  Set your DeepSeek API key:
-    - Via the Settings UI (if available) — or via devtools:
-      const st = await import('/src/shared/settings.ts');
-      await st.setSetting('apiKey', 'sk-...');
-      await st.setSetting('model', 'deepseek-chat');
-    - API key is stored in IndexedDB (never localStorage)
+     Currently shows "0s" for tasks that ran <1s. Fix formatElapsed to:
+     - < 1000ms  → '<1s' or '123ms'
+     - 1s-59s   → 'Ns'
+     - 60s+     → 'Nm Ms'
   
-  ## What it does
+     Also: for interrupted tasks, elapsed = updatedAt - createdAt is misleading
+     (updatedAt is when SW marked interrupted, which can be minutes after the
+     actual stop). Either show 'last heartbeat X ago' style, or add a note,
+     or accept the minor inaccuracy for now — pick whichever is simplest.
   
-  - Chat with DeepSeek; AI sees your environment via tools
-  - AI authors sandboxes (small ESM scripts) to extend capabilities
-  - User approves every install (see the code) and every run (see permissions)
-  - Sandboxes run in isolated Workers with declared capability permissions
-  - Tasks survive tab-close (indexedDB queue + SW coordinator + checkpoint/resume)
-  
-  ## How it works
-  
-  Three-layer architecture:
-    1. SPA (main thread): UI, AI Bridge, tool handlers
-    2. Executor Worker: runs sandbox scripts, enforces permissions
-    3. Service Worker: coordinates — stale task detection, wakeups
-  
-  Storage:
-    - OPFS: file bytes (uploads, sandboxes, analysis outputs)
-    - IndexedDB: task queue, sandbox registry, settings, handles
-  
-  ## The 12 AI-bridge tools
-  
-  listSandboxes, getSandbox, createSandbox, mountLocalFolder,
-  copyLocalToOPFS, listOPFSFiles, readOPFSFile, enqueueTask,
-  getTaskStatus, cancelTask, getActiveSandboxes, getRunningTasks.
-  
-  ## Permission model
-  
-  Manifests declare required permissions. The install dialog shows the code
-  + declared permissions. The run dialog gates on RISKY permissions
-  (opfs:write, local:write, net:fetch, net:transcribe, ai:complete) — user
-  must confirm before each task.
-  
-  Safe (read-only) sandboxes auto-run. Risky ones show a Run button.
-  
-  ## Quick example
-  
-      You: "list all files in uploads"
-      AI: calls listOPFSFiles → returns paths
-      You: "transcribe uploads/sample.mp3 locally"
-      AI: authors local-transcriber (net:fetch + opfs:read + opfs:write),
-          uses ctx.audio.decode + transformers.js Whisper
-      You: approve install dialog (view code)
-      You: click Run on permission gate
-      Task runs ~1-2 min (model download + inference)
-      AI: reports the transcript
-  
-  ## See also
-  
-  - docs/sandbox-authoring.md — manifest schema, script format, ctx API
-  - aiwb.plan.ast.md — full project plan, decisions, phases, lessons
-  
-  ## Known limitations (v1.0)
-  
-  - Single-tab assumption (boot marks all running tasks as interrupted;
-    two tabs conflict on task ownership)
-  - whisper-tiny.en accuracy is limited — larger models available via
-    re-authoring the sandbox (whisper-base, whisper-small)
-  - periodicsync fires only in installed PWAs (Chrome/Edge)
-  
-  docs/sandbox-authoring.md — replace entire file with this content (~2 KB):
-  
-  # Sandbox Authoring Guide
-  
-  A sandbox is a small ESM module that extends the AI's capabilities.
-  
-  ## Manifest
-  
-  ```json
-  {
-    "id": "my-sandbox",
-    "name": "My Sandbox",
-    "description": "What it does",
-    "version": "0.1.0",
-    "entry": "run",
-    "permissions": ["opfs:read", "opfs:write"],
-    "inputSchema": {
-      "type": "object",
-      "properties": { "path": { "type": "string" } },
-      "required": ["path"]
-    }
-  }
-  ```
-  
-  Permission enum (frozen):
-  opfs:read, opfs:write, local:read, local:write,
-  net:fetch, net:transcribe, ai:complete
-  
-  Script format
-  
-  Scripts are ES modules (no CommonJS). Top-level return is a SyntaxError.
-  
-  ```js
-  export async function run(ctx, params) {
-    const files = await ctx.fs.list(params.path);
-    return { count: files.length, files };
-  }
-  ```
-  
-  Entry function is named by manifest.entry (default "run").
-  
-  ctx capability API
-  
-  ctx.fs.read(path)          → Promise<string>       (TEXT only)
-  ctx.fs.readBinary(path)    → Promise<Uint8Array>   (binary: mp3, wav, png, pdf)
-  ctx.fs.write(path, data)   → Promise<void>         (string OR Uint8Array)
-  ctx.fs.list(path)          → Promise<Array<{ name, path, size }>>
-  
-  ctx.fetch(url, init)       → Promise<Response>     (needs net:fetch or net:transcribe)
-  ctx.audio.decode(bytes, { sampleRate? })           → Promise<{ samples: Float32Array, sampleRate, durationSec }>
-  
-  ctx.progress(pct)          → Promise<void>         (0-100, updates task.progress)
-  ctx.log(line)              → Promise<void>         (appends to task.logs)
-  ctx.checkpoint(data)       → Promise<void>         (persists; ctx.resumeData carries it on retry)
-  
-  ctx.params                 → the params object from enqueueTask
-  ctx.resumeData             → last checkpoint (or null)
-  
-  Permission gating
-  
-  Every capability checks permissions declared in the manifest. Undeclared
-  capability access throws permission denied: <cap>.
-  
-  Install-time: user sees manifest + full script source in a dialog.
-  Run-time: if the sandbox declares any risky permission (opfs:write,
-  local:write, net:fetch, net:transcribe, ai:complete), user clicks Run.
-  
-  Example: hello-world
-  
-  ```js
-  export async function run(ctx, params) {
-    const name = params && params.name ? params.name : "world";
-    return { message: `hello, ${name}!` };
-  }
-  ```
-  
-  Manifest: { permissions: ["opfs:read"], ... } — opfs:read is the minimum
-  required (schema requires at least one capability declaration).
-  
-  Example: file-indexer
-  
-  ```js
-  export async function run(ctx, params) {
-    const files = await ctx.fs.list(params.root || "uploads");
-    const indexed = [];
-    for (let i = 0; i < files.length; i++) {
-      indexed.push({ path: files[i].path, size: files[i].size });
-      await ctx.checkpoint({ next: i + 1, indexed });
-      await ctx.progress(Math.round(((i + 1) / files.length) * 100));
-    }
-    return { ok: true, indexed: indexed.length, files: indexed };
-  }
-  ```
-  
-  WASM libraries
-  
-  Loading external libraries (transformers.js etc.) via CDN + blob import
-  is fragile: sub-imports can't resolve from blob URLs, UMD wrappers
-  require eval/new Function (guardrails reject those). Prefer:
-  
-  1. First-class ctx capabilities: ctx.audio.decode for audio,
-     ctx.fetch for HTTP
-  2. ESM-only libraries on CDN that don't have sub-imports
-  3. If you must load a WASM lib, cache it in OPFS once via ctx.fetch →
-     ctx.fs.write, then load from OPFS on subsequent runs
-  
-  Common errors
-  
-  permission denied: <cap>     → manifest missing that permission
-  Illegal return statement     → top-level return (must be inside export fn)
-  sandbox manifest not found   → enqueueTask id doesn't match registry
-  script not found             → registry.getScript returned null
-  
-  
+     No new fields on TaskRecord — use what's there.
   
   CONSTRAINTS:
-    - Do not "improve" or "expand" — output exactly the content above
-    - Do not touch any other file
-    - If either file needs its content changed slightly to compile/be readable,
-      do it, but preserve 95%+ of the text
+    - Only src/ui/sandboxes.tsx, src/app/App.tsx, src/ui/tasks.tsx
+    - Do not change other logic
+    - Do not touch styles.css (existing class names should cover; if new class
+      is needed, add to styles.css with minimal rules)
   
-  After accept: run `wc -c README.md docs/sandbox-authoring.md` — expect
-  ~2500 and ~2000 respectively.
-> context_files: [aiwb-file-0024]
+  After accept: npm run tsc clean, npm run dev, verify:
+    - Sandboxes drawer has × that closes it
+    - A fresh hello-world task shows '<1s' (or '300ms') instead of '0s'
+> context_files: [aiwb-file-0019, aiwb-file-0009, aiwb-file-0022, aiwb-file-0041]
 > last_build_id: ""
 > last_build_status: success
 
