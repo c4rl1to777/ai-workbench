@@ -10,7 +10,7 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
-    allowedHosts: ['aiwb.omega-mesh.org'], 
+    allowedHosts: ['aiwb.omega-mesh.org','aiwb.omega-mesh.com'], 
   },
   preview: {
     port: 5173,

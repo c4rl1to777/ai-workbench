@@ -6,6 +6,8 @@ dist-ssr/
 .idea/
 .vscode/
 *.swp
+*.bak
+*.new
 .backups/
 proposals/
 responses/
@@ -16,4 +18,10 @@ test.ast.md
 npm-debug.log*
 *~
 #*
+
+# Emacs lock symlinks
 .#*
+
+# hauki temp backups
+[0-9]*_aiwb.plan.ast.md
+.git*

@@ -21,6 +21,7 @@ export interface OpfsApi {
   list(path: string): Promise<OpfsEntry[]>;
   read(path: string): Promise<Uint8Array>;
   readText(path: string): Promise<string>;
+  readRange(path: string, start: number, end: number): Promise<Uint8Array>;
   write(path: string, data: Uint8Array | string): Promise<void>;
   mkdir(path: string, recursive?: boolean): Promise<void>;
   stat(path: string): Promise<OpfsStat>;
@@ -130,6 +131,23 @@ const api: OpfsApi = {
   async readText(path: string) {
     const bytes = await api.read(path);
     return new TextDecoder().decode(bytes);
+  },
+
+  async readRange(path: string, start: number, end: number) {
+    const handle = await resolveFile(path, false);
+    const file = await handle.getFile();
+    const size = file.size;
+    let s = Math.floor(Number.isFinite(start) ? start : 0);
+    let e = Math.floor(Number.isFinite(end) ? end : size);
+    if (s < 0) s = 0;
+    if (e < 0) e = 0;
+    if (s > size) s = size;
+    if (e > size) e = size;
+    if (e < s) e = s;
+    if (e === s) return new Uint8Array(0);
+    const slice = file.slice(s, e);
+    const buf = await slice.arrayBuffer();
+    return new Uint8Array(buf);
   },
 
   async write(path: string, data: Uint8Array | string) {

@@ -155,6 +155,32 @@ export function FilesDrawer({ open, onClose }: FilesDrawerProps) {
     }
   }, []);
 
+  const onDownload = useCallback(
+    async (entry: OpfsEntry) => {
+      if (entry.kind !== 'file') return;
+      setBusy('downloading');
+      setError(null);
+      try {
+        const opfs = getOpfs();
+        const bytes = await opfs.read(entry.path);
+        const blob = new Blob([bytes as unknown as BlobPart]);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = entry.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        setBusy(null);
+      }
+    },
+    [],
+  );
+
   const onDelete = useCallback(
     async (entry: OpfsEntry) => {
       setBusy('deleting');
@@ -267,6 +293,21 @@ export function FilesDrawer({ open, onClose }: FilesDrawerProps) {
             <span class="files-name">{entry.path}</span>
             {entry.kind === 'file' && (
               <span class="files-size">{entry.size} B</span>
+            )}
+            {entry.kind === 'file' && (
+              <button
+                type="button"
+                class="files-download"
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  void onDownload(entry);
+                }}
+                disabled={busy !== null}
+                aria-label={`Download ${entry.path}`}
+                title="Download"
+              >
+                ↓
+              </button>
             )}
             <button
               type="button"

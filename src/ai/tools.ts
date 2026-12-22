@@ -199,6 +199,12 @@ const RISKY_PERMISSIONS = new Set<string>([
   'ai:complete',
 ]);
 
+function isRiskyPermission(perm: string): boolean {
+  const parts = perm.split(':');
+  const base = parts.length >= 2 ? `${parts[0]}:${parts[1]}` : perm;
+  return RISKY_PERMISSIONS.has(base);
+}
+
 const enqueueTaskHandler: ToolHandler = async (args) => {
   try {
     const { sandboxId, params, prompt, approved } = (args ?? {}) as {
@@ -220,7 +226,7 @@ const enqueueTaskHandler: ToolHandler = async (args) => {
         : {};
     const taskPrompt = typeof prompt === 'string' ? prompt : '';
 
-    const risky = sb.permissions.filter((p) => RISKY_PERMISSIONS.has(p));
+    const risky = sb.permissions.filter((p) => isRiskyPermission(p));
     if (risky.length > 0 && approved !== true) {
       return {
         ok: true,

@@ -15,7 +15,6 @@ const STATUS_LABELS: Record<TaskStatus, string> = {
 
 function formatElapsed(ms: number): string {
   if (ms < 0) ms = 0;
-  if (ms < 1000) return `${Math.round(ms)}ms`;
   const totalSec = Math.floor(ms / 1000);
   const h = Math.floor(totalSec / 3600);
   const m = Math.floor((totalSec % 3600) / 60);

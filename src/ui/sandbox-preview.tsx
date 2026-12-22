@@ -81,6 +81,7 @@ export function SandboxPreview({
             <strong>Permissions:</strong>{' '}
             {manifest.permissions.map((perm) => {
               const isNet = perm.startsWith('net:');
+              const isScoped = perm.split(':').length > 2;
               return (
                 <span
                   key={perm}
@@ -96,7 +97,9 @@ export function SandboxPreview({
                     border: isNet
                       ? '1px solid #ffb84d'
                       : '1px solid #4a8a4a',
+                    fontStyle: isScoped ? 'italic' : 'normal',
                   }}
+                  title={isScoped ? 'path-scoped permission' : undefined}
                 >
                   {perm}
                 </span>

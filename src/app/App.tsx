@@ -3,11 +3,13 @@ import { FilesDrawer } from '../ui/files';
 import { SandboxesPanel } from '../ui/sandboxes';
 import { ChatPanel } from '../ui/chat';
 import { TaskManager } from '../ui/tasks';
+import { SettingsDialog } from '../ui/settings-dialog';
 
 export function App() {
   const [status, setStatus] = useState<string>('ping pending…');
   const [filesOpen, setFilesOpen] = useState<boolean>(false);
   const [sandboxesOpen, setSandboxesOpen] = useState<boolean>(false);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
 
   useEffect(() => {
     const onPing = (ev: Event) => {
@@ -30,6 +32,9 @@ export function App() {
         <button type="button" onClick={() => setSandboxesOpen((v) => !v)}>
           Sandboxes
         </button>
+        <button type="button" onClick={() => setSettingsOpen(true)}>
+          Settings
+        </button>
       </header>
       <main class="app-panes">
         <section class="pane pane-left">
@@ -42,10 +47,14 @@ export function App() {
       </main>
       {sandboxesOpen && (
         <div class="sandboxes-drawer">
-          <SandboxesPanel onClose={() => setSandboxesOpen(false)} />
+          <SandboxesPanel />
         </div>
       )}
       <FilesDrawer open={filesOpen} onClose={() => setFilesOpen(false)} />
+      <SettingsDialog
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+      />
       <footer class="app-status">status: {status}</footer>
     </div>
   );

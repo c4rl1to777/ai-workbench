@@ -644,6 +644,20 @@ pre {
   font-size: 11px;
 }
 
+.files-download {
+  padding: 0 6px;
+  font-size: 14px;
+  line-height: 1;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+}
+
+.files-download:hover:not(:disabled) {
+  color: var(--accent);
+  background: transparent;
+}
+
 .files-delete {
   padding: 0 6px;
   font-size: 14px;
@@ -836,4 +850,77 @@ pre {
 .btn-install:hover:not(:disabled) {
   background: #3ac96f;
   border-color: #3ac96f;
+}
+
+/* ---------- Settings dialog ---------- */
+
+.settings-dialog {
+  max-width: 480px;
+}
+
+.settings-loading {
+  color: var(--text-muted);
+  font-size: 13px;
+  padding: var(--space-1) 0;
+}
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.settings-row {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.settings-row .settings-field {
+  flex: 1;
+}
+
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.settings-field > span {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.settings-field input {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  padding: 6px var(--space-1);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.settings-field input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.settings-error {
+  color: var(--red);
+  font-size: 12px;
+  padding: var(--space-1);
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid var(--red);
+  border-radius: var(--radius-sm);
+}
+
+.settings-saved {
+  color: var(--green);
+  font-size: 12px;
+  padding: 4px var(--space-1);
+  border-left: 2px solid var(--green);
+  background: var(--bg-elev-2);
+  border-radius: var(--radius-sm);
 }

@@ -1,8 +1,22 @@
 import * as Comlink from 'comlink';
 import { queue } from '../sandbox/queue';
 import { registry } from '../sandbox/registry';
-import type { Permission, SandboxManifest } from '../sandbox/manifest';
+import {
+  hasPermission,
+  type Permission,
+  type SandboxManifest,
+} from '../sandbox/manifest';
 import type { TaskRecord } from '../shared/types';
+import {
+  MIME_TABLE,
+  mimeForPath,
+  normalizeResponse,
+  type NormalizedResponse,
+  type SandboxResponseInit,
+} from './response';
+
+export { MIME_TABLE, mimeForPath, normalizeResponse };
+export type { NormalizedResponse, SandboxResponseInit };
 
 export interface RunResult {
   ok: boolean;
@@ -12,13 +26,24 @@ export interface RunResult {
 export interface ExecutorApi {
   ping(): Promise<{ pongAt: number }>;
   run(taskId: string): Promise<RunResult>;
+  runEntry(
+    sandboxId: string,
+    params: Record<string, unknown>,
+  ): Promise<NormalizedResponse>;
+  evictWarm(sandboxId: string, version?: string): Promise<void>;
+  evictAllWarm(): Promise<void>;
+  warmCount(): Promise<number>;
 }
 
 const WORKER_ID = `executor-${Math.random().toString(36).slice(2, 10)}`;
 const HEARTBEAT_MS = 5000;
 
-function hasPerm(manifest: SandboxManifest, perm: Permission): boolean {
-  return manifest.permissions.includes(perm);
+function hasPerm(
+  manifest: SandboxManifest,
+  perm: Permission,
+  path?: string,
+): boolean {
+  return hasPermission(manifest.permissions, perm, path);
 }
 
 function permissionDenied(cap: string): Error {
@@ -63,6 +88,34 @@ async function opfsReadBinary(path: string): Promise<Uint8Array> {
   return new Uint8Array(await blob.arrayBuffer());
 }
 
+async function opfsReadRange(
+  path: string,
+  start: number,
+  end: number,
+): Promise<Uint8Array> {
+  const root = await getOpfsRoot();
+  const parts = path.split('/').filter(Boolean);
+  const name = parts.pop();
+  if (!name) throw new Error(`invalid path: ${path}`);
+  let dir = root;
+  for (const part of parts) {
+    dir = await dir.getDirectoryHandle(part);
+  }
+  const file = await dir.getFileHandle(name);
+  const blob = await file.getFile();
+  const size = blob.size;
+  let s = Math.floor(Number.isFinite(start) ? start : 0);
+  let e = Math.floor(Number.isFinite(end) ? end : size);
+  if (s < 0) s = 0;
+  if (e < 0) e = 0;
+  if (s > size) s = size;
+  if (e > size) e = size;
+  if (e < s) e = s;
+  if (e === s) return new Uint8Array(0);
+  const slice = blob.slice(s, e);
+  return new Uint8Array(await slice.arrayBuffer());
+}
+
 async function opfsWrite(path: string, data: string | Uint8Array): Promise<void> {
   const root = await getOpfsRoot();
   const parts = path.split('/').filter(Boolean);
@@ -77,6 +130,60 @@ async function opfsWrite(path: string, data: string | Uint8Array): Promise<void>
   await writable.write(data as unknown as FileSystemWriteChunkType);
   await writable.close();
 }
+
+async function opfsStat(path: string): Promise<SandboxStat> {
+  const parts = path.split('/').filter(Boolean);
+  if (parts.length === 0) {
+    return { kind: 'directory', size: 0, lastModified: 0, exists: true };
+  }
+  const name = parts.pop() as string;
+  try {
+    const root = await getOpfsRoot();
+    let dir = root;
+    for (const part of parts) {
+      dir = await dir.getDirectoryHandle(part);
+    }
+    try {
+      const fh = await dir.getFileHandle(name);
+      const file = await fh.getFile();
+      return {
+        kind: 'file',
+        size: file.size,
+        lastModified: file.lastModified,
+        exists: true,
+      };
+    } catch {
+      await dir.getDirectoryHandle(name);
+      return { kind: 'directory', size: 0, lastModified: 0, exists: true };
+    }
+  } catch {
+    return { kind: 'file', size: 0, lastModified: 0, exists: false };
+  }
+}
+
+async function opfsList(
+  path: string,
+): Promise<Array<{ name: string; path: string; size: number }>> {
+  const root = await getOpfsRoot();
+  const parts = path.split('/').filter(Boolean);
+  let dir = root;
+  for (const part of parts) {
+    dir = await dir.getDirectoryHandle(part);
+  }
+  const out: Array<{ name: string; path: string; size: number }> = [];
+  for await (const [name, handle] of dir.entries()) {
+    if (handle.kind === 'file') {
+      const file = await (handle as FileSystemFileHandle).getFile();
+      const full = parts.length ? `${parts.join('/')}/${name}` : name;
+      out.push({ name, path: full, size: file.size });
+    }
+  }
+  out.sort((a, b) => a.path.localeCompare(b.path));
+  return out;
+}
+
+// MIME_TABLE, mimeForPath, normalizeResponse, NormalizedResponse and
+// SandboxResponseInit live in ./response.ts and are re-exported above.
 
 async function patchTask(
   taskId: string,
@@ -93,12 +200,21 @@ async function patchTask(
   await tx.done;
 }
 
+export interface SandboxStat {
+  kind: 'file' | 'directory';
+  size: number;
+  lastModified: number;
+  exists: boolean;
+}
+
 interface SandboxContext {
   fs: {
     read(path: string): Promise<string>;
     readBinary(path: string): Promise<Uint8Array>;
+    readRange(path: string, start: number, end: number): Promise<Uint8Array>;
     write(path: string, data: string | Uint8Array): Promise<void>;
     list(path: string): Promise<Array<{ name: string; path: string; size: number }>>;
+    stat(path: string): Promise<SandboxStat>;
   };
   fetch(url: string, opts?: RequestInit): Promise<Response>;
   progress(pct: number): Promise<void>;
@@ -119,45 +235,53 @@ function buildContext(
   manifest: SandboxManifest,
   task: TaskRecord,
 ): SandboxContext {
-  const canRead = hasPerm(manifest, 'opfs:read');
-  const canWrite = hasPerm(manifest, 'opfs:write');
   const canFetch =
     hasPerm(manifest, 'net:fetch') || hasPerm(manifest, 'net:transcribe');
+  const canAudioDecode = canFetch;
 
   return {
     fs: {
       async read(path: string): Promise<string> {
-        if (!canRead) throw permissionDenied('fs.read');
+        if (!hasPerm(manifest, 'opfs:read', path)) {
+          throw permissionDenied('opfs:read:' + path);
+        }
         return opfsRead(path);
       },
       async readBinary(path: string): Promise<Uint8Array> {
-        if (!canRead) throw permissionDenied('opfs:read');
+        if (!hasPerm(manifest, 'opfs:read', path)) {
+          throw permissionDenied('opfs:read:' + path);
+        }
         return opfsReadBinary(path);
       },
+      async readRange(
+        path: string,
+        start: number,
+        end: number,
+      ): Promise<Uint8Array> {
+        if (!hasPerm(manifest, 'opfs:read', path)) {
+          throw permissionDenied('opfs:read:' + path);
+        }
+        return opfsReadRange(path, start, end);
+      },
       async write(path: string, data: string | Uint8Array): Promise<void> {
-        if (!canWrite) throw permissionDenied('fs.write');
+        if (!hasPerm(manifest, 'opfs:write', path)) {
+          throw permissionDenied('opfs:write:' + path);
+        }
         return opfsWrite(path, data);
       },
       async list(
         path: string,
       ): Promise<Array<{ name: string; path: string; size: number }>> {
-        if (!canRead) throw permissionDenied('fs.list');
-        const root = await getOpfsRoot();
-        const parts = path.split('/').filter(Boolean);
-        let dir = root;
-        for (const part of parts) {
-          dir = await dir.getDirectoryHandle(part);
+        if (!hasPerm(manifest, 'opfs:read', path)) {
+          throw permissionDenied('opfs:read:' + path);
         }
-        const out: Array<{ name: string; path: string; size: number }> = [];
-        for await (const [name, handle] of dir.entries()) {
-          if (handle.kind === 'file') {
-            const file = await (handle as FileSystemFileHandle).getFile();
-            const full = parts.length ? `${parts.join('/')}/${name}` : name;
-            out.push({ name, path: full, size: file.size });
-          }
+        return opfsList(path);
+      },
+      async stat(path: string): Promise<SandboxStat> {
+        if (!hasPerm(manifest, 'opfs:read', path)) {
+          throw permissionDenied('opfs:read:' + path);
         }
-        out.sort((a, b) => a.path.localeCompare(b.path));
-        return out;
+        return opfsStat(path);
       },
     },
     async fetch(url: string, opts?: RequestInit): Promise<Response> {
@@ -165,9 +289,11 @@ function buildContext(
       return globalThis.fetch(url, opts);
     },
     async progress(pct: number): Promise<void> {
+      if (task.id.startsWith('entry-')) return;
       await patchTask(task.id, { progress: pct });
     },
     async log(line: string): Promise<void> {
+      if (task.id.startsWith('entry-')) return;
       const current = await queue.get(task.id);
       const prev = (current as unknown as { logs?: string[] } | null)?.logs ?? [];
       await patchTask(task.id, {
@@ -175,12 +301,14 @@ function buildContext(
       } as unknown as Partial<TaskRecord>);
     },
     async checkpoint(data: unknown): Promise<void> {
+      if (task.id.startsWith('entry-')) return;
       await queue.setCheckpoint(task.id, data);
     },
     params: task.params ?? {},
     resumeData: task.checkpoint ?? null,
     audio: {
       async decode(bytes: Uint8Array, opts?: { sampleRate?: number }) {
+        if (!canAudioDecode) throw permissionDenied('net:fetch');
         const channel = new BroadcastChannel('aiwb:audio');
         const requestId = (globalThis.crypto as Crypto).randomUUID();
         return await new Promise<{
@@ -229,22 +357,83 @@ function buildContext(
   };
 }
 
+interface WarmEntry {
+  url: string;
+  mod: Record<string, unknown>;
+}
+
+const warmCache = new Map<string, WarmEntry>();
+
+function warmKey(sandboxId: string, version: string): string {
+  return `${sandboxId}@${version}`;
+}
+
+export function evictWarm(sandboxId: string, version?: string): void {
+  if (version !== undefined) {
+    const key = warmKey(sandboxId, version);
+    const entry = warmCache.get(key);
+    if (entry) {
+      URL.revokeObjectURL(entry.url);
+      warmCache.delete(key);
+    }
+    return;
+  }
+  for (const [key, entry] of warmCache) {
+    if (key.startsWith(sandboxId + '@')) {
+      URL.revokeObjectURL(entry.url);
+      warmCache.delete(key);
+    }
+  }
+}
+
+export function warmCacheSize(): number {
+  return warmCache.size;
+}
+
+export function evictAllWarm(): void {
+  for (const entry of warmCache.values()) {
+    URL.revokeObjectURL(entry.url);
+  }
+  warmCache.clear();
+}
+
 async function loadEntry(
   source: string,
   entryName: string,
+  sandboxId?: string,
+  version?: string,
 ): Promise<(ctx: SandboxContext, params: Record<string, unknown>) => unknown> {
-  const blob = new Blob([source], { type: 'text/javascript' });
-  const url = URL.createObjectURL(blob);
-  try {
-    const mod = (await import(/* @vite-ignore */ url)) as Record<string, unknown>;
-    const fn = mod[entryName] ?? mod.default;
-    if (typeof fn !== 'function') {
-      throw new Error(`entry '${entryName}' not found in sandbox script`);
+  let mod: Record<string, unknown>;
+  if (sandboxId && version) {
+    const key = warmKey(sandboxId, version);
+    const cached = warmCache.get(key);
+    if (cached) {
+      mod = cached.mod;
+    } else {
+      const blob = new Blob([source], { type: 'text/javascript' });
+      const url = URL.createObjectURL(blob);
+      try {
+        mod = (await import(/* @vite-ignore */ url)) as Record<string, unknown>;
+      } catch (e) {
+        URL.revokeObjectURL(url);
+        throw e;
+      }
+      warmCache.set(key, { url, mod });
     }
-    return fn as (ctx: SandboxContext, params: Record<string, unknown>) => unknown;
-  } finally {
-    URL.revokeObjectURL(url);
+  } else {
+    const blob = new Blob([source], { type: 'text/javascript' });
+    const url = URL.createObjectURL(blob);
+    try {
+      mod = (await import(/* @vite-ignore */ url)) as Record<string, unknown>;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
   }
+  const fn = mod[entryName] ?? mod.default;
+  if (typeof fn !== 'function') {
+    throw new Error(`entry '${entryName}' not found in sandbox script`);
+  }
+  return fn as (ctx: SandboxContext, params: Record<string, unknown>) => unknown;
 }
 
 async function runTask(taskId: string): Promise<RunResult> {
@@ -307,10 +496,25 @@ async function runTask(taskId: string): Promise<RunResult> {
 
     const ctx = buildContext(manifest, task);
     const entryName = manifest.entry || 'run';
-    const entryFn = await loadEntry(source, entryName);
+    const entryFn = await loadEntry(
+      source,
+      entryName,
+      manifest.id,
+      manifest.version,
+    );
 
     const result = await entryFn(ctx, task.params ?? {});
-    await queue.finish(taskId, JSON.stringify({ ok: true, result }));
+    const normalized = normalizeResponse(result);
+    // A ReadableStream body cannot be JSON-serialized into the task record.
+    // Persist a marker instead; the stream is only meaningful for runEntry.
+    const serializable =
+      normalized.body instanceof ReadableStream
+        ? { ...normalized, body: '[stream]' }
+        : normalized;
+    await queue.finish(
+      taskId,
+      JSON.stringify({ ok: true, result, response: serializable }),
+    );
     return { ok: true };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
@@ -325,12 +529,82 @@ async function runTask(taskId: string): Promise<RunResult> {
   }
 }
 
+async function runEntry(
+  sandboxId: string,
+  params: Record<string, unknown>,
+): Promise<NormalizedResponse> {
+  const manifest = await registry.get(sandboxId);
+  if (!manifest) {
+    return {
+      status: 404,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+      body: `sandbox not found: ${sandboxId}`,
+    };
+  }
+  const source = await registry.getScript(manifest.id, manifest.version);
+  if (!source) {
+    return {
+      status: 500,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+      body: `sandbox script not found: ${sandboxId}`,
+    };
+  }
+  const syntheticTask: TaskRecord = {
+    id: `entry-${Date.now().toString(36)}`,
+    sandboxId,
+    status: 'running',
+    prompt: '',
+    params,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  // runEntry is used by the Service Worker bridge for fetch-style requests.
+  // It must not write to the task store (progress/log/checkpoint are no-ops
+  // for synthetic tasks that don't exist in IDB).
+  const ctx = buildContext(manifest, syntheticTask);
+  const entryName = manifest.entry || 'run';
+  try {
+    const entryFn = await loadEntry(
+      source,
+      entryName,
+      manifest.id,
+      manifest.version,
+    );
+    const result = await entryFn(ctx, params);
+    const normalized = normalizeResponse(result);
+    if (!normalized.headers['content-type']) {
+      const path = typeof params.path === 'string' ? params.path : '';
+      normalized.headers['content-type'] = mimeForPath(path);
+    }
+    return normalized;
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return {
+      status: 500,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+      body: `sandbox error: ${message}`,
+    };
+  }
+}
+
 const api: ExecutorApi = {
   async ping() {
     return { pongAt: Date.now() };
   },
   async run(taskId: string) {
     return runTask(taskId);
+  },
+  async runEntry(sandboxId: string, params: Record<string, unknown>) {
+    return runEntry(sandboxId, params);
+  },
+  async evictWarm(sandboxId: string, version?: string) {
+    evictWarm(sandboxId, version);
+  },
+  async evictAllWarm() {
+    evictAllWarm();
+  },
+  async warmCount() {
+    return warmCache.size;
   },
 };
 

@@ -87,7 +87,7 @@
 > description: Phase 1 + 2 — real files in OPFS + local mount + sandbox registry.
 > type: sprint-window
 > status: queued
-> tasks: []
+> tasks: ""
 > unblocks: [aiwb-phase-0003]
 > guardrail: |
   Phase 0 acceptance tests must pass. No sandbox execution yet — registry is
@@ -98,7 +98,7 @@
 > description: Phases 3–6 — task runtime, AI bridge, Task Manager UI, v1 release.
 > type: sprint-window
 > status: backlog
-> tasks: []
+> tasks: ""
 > guardrail: |
   Only begin once Phase 1 (OPFS) and Phase 2 (registry) are done. AI bridge
   must not be built against un-validated tool contracts.
@@ -118,49 +118,63 @@
 > type: state
 
 ### GLOBAL {state-global-0001}
-> current_phase: aiwb-phase-0006
-> ai_focus: "v1.0.1 polish: Sandboxes close button + elapsed time format"
-> iteration_goal: Add close button to SandboxesPanel (matches FilesDrawer). Fix elapsed formatting for subsecond tasks. Keep interrupted elapsed as-is (or improve if simple).
+> current_phase: aiwb-phase-0007
+> ai_focus: "Fix isResponseLike: require headers.forEach — stops plain objects being misclassified"
+> iteration_goal: isResponseLike must return false for plain objects with a headers property that has no forEach. Only real Response/Headers-like objects should take the response-like branch. Test suite goes 122/122.
 > iteration_instructions: |
-  POLISH ROUND (v1.0.1). Two small UI fixes.
+  FIX ROUND. Root cause found: `isResponseLike` is too loose and matches
+  plain objects (which have status/headers/body as own properties), so
+  normalizeResponse never reaches the plain-object branch where the previous
+  fix lives.
   
-  1. Sandboxes drawer close button (src/ui/sandboxes.tsx + src/app/App.tsx):
+  Diagnostic that proves it:
+    node --input-type=module -e "
+      import { normalizeResponse } from './src/workers/response.ts';
+      const r = normalizeResponse({ status:200, headers:{'Content-Type':'text/html'}, body:'x' });
+      console.log(r.headers['content-type']);
+    "
+    → prints 'application/octet-stream' (should be 'text/html')
   
-     Currently SandboxesPanel renders a header with 'Refresh' and 'Install seeds'
-     but no close button. Files drawer has one (×) that calls onClose.
+  The Response-like branch's `if (typeof h.forEach === 'function')` fails for
+  plain-object headers (no forEach), so headers stays {} and the fallback sets
+  octet-stream.
   
-     Fix:
-     - SandboxesPanel accepts onClose?: () => void prop
-     - Renders a × button in the panel header (before Refresh) that calls onClose
-     - App.tsx passes onClose={() => setSandboxesOpen(false)} when mounting it
+  Fix (one line in src/workers/response.ts):
   
-     Style the × button to match the Files drawer's × button (same class if
-     possible so CSS covers both).
+  In `isResponseLike`, add a check that `v.headers.forEach` is a function.
+  This is the discriminator between a real Response (whose .headers is a
+  Headers instance with a forEach method) and a plain object literal:
   
-  2. Task elapsed time formatting (src/ui/tasks.tsx):
+    function isResponseLike(v: unknown): v is {
+      status: number;
+      headers: { forEach: (cb: (v: string, k: string) => void) => void };
+      body: unknown;
+    } {
+      return (
+        !!v &&
+        typeof v === 'object' &&
+        typeof (v as { status?: unknown }).status === 'number' &&
+        'headers' in (v as object) &&
+        'body' in (v as object) &&
+        typeof ((v as { headers?: { forEach?: unknown } }).headers?.forEach) === 'function'
+      );
+    }
   
-     Currently shows "0s" for tasks that ran <1s. Fix formatElapsed to:
-     - < 1000ms  → '<1s' or '123ms'
-     - 1s-59s   → 'Ns'
-     - 60s+     → 'Nm Ms'
+  Do NOT change anything else — the plain-object branch (which has the
+  findHeader lookup and precedence chain) is already correct; it just wasn't
+  being reached.
   
-     Also: for interrupted tasks, elapsed = updatedAt - createdAt is misleading
-     (updatedAt is when SW marked interrupted, which can be minutes after the
-     actual stop). Either show 'last heartbeat X ago' style, or add a note,
-     or accept the minor inaccuracy for now — pick whichever is simplest.
+  Verify:
+    node scripts/test-sandbox-api.mjs
+    → expect 122 passed, 0 failed
   
-     No new fields on TaskRecord — use what's there.
-  
-  CONSTRAINTS:
-    - Only src/ui/sandboxes.tsx, src/app/App.tsx, src/ui/tasks.tsx
-    - Do not change other logic
-    - Do not touch styles.css (existing class names should cover; if new class
-      is needed, add to styles.css with minimal rules)
-  
-  After accept: npm run tsc clean, npm run dev, verify:
-    - Sandboxes drawer has × that closes it
-    - A fresh hello-world task shows '<1s' (or '300ms') instead of '0s'
-> context_files: [aiwb-file-0019, aiwb-file-0009, aiwb-file-0022, aiwb-file-0041]
+  Then quick manual check:
+    node --input-type=module -e "
+      import { normalizeResponse } from './src/workers/response.ts';
+      console.log(normalizeResponse({status:200, headers:{'Content-Type':'text/html'}, body:'x'}).headers);
+    "
+    → expect content-type: text/html
+> context_files: [aiwb-file-0063]
 > last_build_id: ""
 > last_build_status: success
 
@@ -183,14 +197,14 @@
   - `src/shared/idb.ts` opens the `aiwb` database with stores: tasks,
     sandboxes, fsHandles, kv. Upgrade path is versioned and safe to bump.
   - A `hauki round-trip aiwb.plan.ast.md` check passes with zero diff.
-> depends_on: []
+> depends_on: ""
 > unblocks: [aiwb-phase-0001]
 
 ### PHASE_0001_OPFS_FS {aiwb-phase-0001}
 > description: OPFS worker, local folder mount, File Explorer drawer.
 > type: phase
-> status: pending
-> tags: [foundation, fs]
+> status: done
+> tags: foundation,fs
 > acceptance: |
   - `fs.opfs` facade supports list, read, write, mkdir, stat, delete,
     and streaming copy for files up to 500 MB.
@@ -206,8 +220,8 @@
 ### PHASE_0002_REGISTRY {aiwb-phase-0002}
 > description: Sandbox manifest schema + registry persistence + Explorer UI (data only, no execution).
 > type: phase
-> status: pending
-> tags: [registry]
+> status: done
+> tags: registry
 > acceptance: |
   - Manifest schema is validated with zod; permission enum is frozen.
   - SandboxRegistry supports register/list/get/update/unregister and
@@ -238,7 +252,7 @@
     mid-run and reopening resumes from the last checkpoint.
 > depends_on: [aiwb-phase-0002]
 
-#### aiwb-task-0012 {aiwb-task-0012}
+#### aiwbask-0012 {aiwb-task-0012}
 > type: task
 > status: done
 > priority: high
@@ -303,7 +317,7 @@
 > tags: [v2, remote]
 > acceptance: |
   - SandboxProvider interface; LocalProvider wraps the v1 stack; RemoteProvider
-    speaks HTTP/WebSocket to a server.
+    speaks HTTP/WebSocket to a serv.
   - Manifest gains runtime: "local" | "remote" | "any" and endpoints field.
   - Task Manager groups tasks by provider; AI selects provider from hints.
   - net:fetch enforces a single egress point with allowlist + user consent.
@@ -384,9 +398,8 @@
   surface. Comlink is transport-agnostic, ready for the v2 WebRTC/HTTP
   transports without code churn.
 > alternative_rejected: |
-  Hand-rolled OPFS code (too many edge cases), dexie (larger than needed),
-  custom RPC (reinvents Comlink).
-> cost: One more dependency each; all small, all MIT.
+  Hand-rolled OPFS code (too my edge cases), dexie (larger than needed),
+  custom RPC (reinvents Comlink)> cost: One more dependency each; all small, all MIT.
 
 ### DECISION_REMOTE_TRANSPORT {aiwb-decision-0007}
 > description: v2 remote transport is WebSocket primary, HTTP fallback.
@@ -416,7 +429,7 @@
 > description: OPFS facade read/write/delete round-trips through the worker.
 > type: test
 > phase: aiwb-phase-0001
-> status: pending
+> status: passed
 > case: |
   Main thread calls fs.opfs.write("test/hello.txt", "hi"). Then calls
   fs.opfs.read("test/hello.txt") and fs.opfs.list("test").
@@ -427,10 +440,10 @@
 > guards_against: [aiwb-decision-0002, aiwb-decision-0006]
 
 ### TEST_LOCAL_MOUNT_RELOAD {aiwb-test-0002}
-> description: Mounted local folder handle survives reload and re-prompts permission.
+> scription: Mounted local folder handle survives reload and re-prompts permission.
 > type: test
 > phase: aiwb-phase-0001
-> status: pending
+> status: passed
 > case: |
   Mount ~/Recordings, copy 5 files to OPFS. Reload the page. Observe
   the re-authorize banner. Grant permission. List files again.
@@ -443,7 +456,7 @@
 > description: Sandbox manifest validation rejects malformed entries; scripts persist to OPFS.
 > type: test
 > phase: aiwb-phase-0002
-> status: pending
+> status: passed
 > case: |
   Register a valid manifest + script; register an invalid one missing
   permissions; list; get valid; get invalid.
@@ -471,7 +484,7 @@
 > description: AI can discover existing sandboxes via listSandboxes tool.
 > type: test
 > phase: aiwb-phase-0004
-> status: pending
+> status: passed
 > case: |
   Seed two sandboxes. In chat, ask "what can you do?". Observe the AI's
   tool call trace.
@@ -504,7 +517,7 @@
 > alt_win: %LOCALAPPDATA%\aiwb
 > note: |
   Work root is intentionally the hauki repo's ai-workbench directory so
-  that `hauki develop` / `hauki accept` operate on the same tree the SPA
+  that `hauki develop` / `hauki accept` operate on e same tree the SPA
   is built from. If the directory does not yet exist, the first round
   creates it along with package.json.
   The hauki harness lives at /mnt/mesh_shared/HAUKI/hauki-thin-client
@@ -523,7 +536,7 @@
 > path: package.json
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Dependencies: preact, htm, idb, comlink, opfs-worker, zod, openai.
   - Dev dependencies: vite, typescript, vitest, playwright.
@@ -536,7 +549,7 @@
 > path: vite.config.ts
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Alias @/* to src/*.
   - Ensure worker imports resolve (Vite defaults).
@@ -565,7 +578,7 @@
 > path: tsconfig.json
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - strict: true, noUncheckedIndexedAccess: true, noImplicitOverride: true.
   - lib: ["ES2022", "DOM", "DOM.Iterable", "WebWorker"].
@@ -577,7 +590,7 @@
 > path: index.html
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Loads /src/app/main.tsx as a module.
   - Includes PWA manifest link.
@@ -589,7 +602,7 @@
 > path: src/shared/types.ts
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - SandboxManifest, Permission enum, InputSchema, TaskRecord, TaskStatus,
     ProgressEvent, FSHandleRef, ToolCall, ToolResult, BusEvent union.
@@ -601,7 +614,7 @@
 > path: src/shared/idb.ts
 > role: target
 > include: full
-> status: pending
+> tatus: active
 > responsibilities: |
   - openDB with schema v1: stores tasks, sandboxes, fsHandles, kv.
   - Generic get/put/delete/query helpers typed against the schema.
@@ -613,7 +626,7 @@
 > path: src/shared/bus.ts
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Channel name: "aiwb:bus".
   - publish(event: BusEvent), subscribe(eventType, handler).
@@ -625,7 +638,7 @@
 > path: src/app/main.tsx
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Registers SW on load.
   - Instantiates Executor Worker and wraps with Comlink.
@@ -638,7 +651,7 @@
 > path: src/app/App.tsx
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Three panes: Chat (left), Tasks (bottom-right), Files/Sandboxes tabs
     (top-right). Panels are collapsible.
@@ -651,7 +664,7 @@
 > path: src/workers/executor.ts
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Phase 0: exposes ping() via Comlink returning { pongAt: number }.
   - Phase 3 will add: capability API injection, script loading from OPFS,
@@ -663,7 +676,7 @@
 > path: src/workers/opfs.ts
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Phase 0: stub only, exposes nothing.
   - Phase 1: full OPFS facade behind Comlink per DECISION_OPFS_LIBRARY.
@@ -674,7 +687,7 @@
 > path: public/sw.js
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Phase 0: install/activate, claim clients, respond to a "sw:ping"
     broadcast with "sw:pong".
@@ -689,7 +702,7 @@
 > path: src/sandbox/registry.ts
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Phase 2: register/list/get/update/unregister.
   - Persist manifests to IDB sandboxes store; scripts to
@@ -702,7 +715,7 @@
 > path: src/sandbox/queue.ts
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Phase 3: enqueue, claimNext, cancel, retry, get, list, heartbeat.
   - State machine: queued → running → completed | failed | cancelled | interrupted.
@@ -727,9 +740,9 @@
 > path: src/ai/deepseek.ts
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
-  - Phase 4: stream completion with tools; parse tool_calls; expose
+  - Phase 4: stream completion with tools; parse tool_cal; expose
     async generator for the chat loop.
   - Base URL https://api.deepseek.com; API key from IDB settings.
 
@@ -739,7 +752,7 @@
 > path: src/ai/tools.ts
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Phase 4: register each tool with schema + handler.
   - createSandbox guardrails: reject eval / new Function, require
@@ -752,7 +765,7 @@
 > path: src/ai/bridge.ts
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Phase 4: stream tokens, detect tool_calls, dispatch via tools.ts,
     feed results back, loop until plain text response.
@@ -765,10 +778,11 @@
 > path: src/ui/chat.tsx
 > role: target
 > include: full
-> status: active
 > responsibilities: |
   - Phase 4: renders messages, streaming text, tool traces.
   - Inline actions: "Open task", "View file", "Confirm sandbox".
+
+> status active
 
 ### FILE_TASKS_UI {aiwb-file-0020}
 > description: Task Manager panel — list, detail drawer, run dialog.
@@ -787,18 +801,18 @@
 > path: src/ui/files.tsx
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Phase 1: OPFS tree + mounted folder trees, drag-and-drop upload,
     re-authorize banner for stale handles.
 
 ### FILE_SANDBOXES_UI {aiwb-file-0022}
-> description: Sandbox Explorer tab — list, view manifest, edit, delete.
+> description: Sabox Explorer tab — list, view manifest, edit, delete.
 > type: file
 > path: src/ui/sandboxes.tsx
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: "- Phase 2: list sandboxes, show manifest JSON, delete, duplicate-and-edit."
 
 ### FILE_PWA_MANIFEST {aiwb-file-0023}
@@ -807,7 +821,7 @@
 > path: public/manifest.webmanifest
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: "- Phase 6: name, icons, start_url, display: standalone, theme colors."
 
 ### FILE_README {aiwb-file-0024}
@@ -816,7 +830,7 @@
 > path: README.md
 > role: target
 > include: full
-> status: pending
+> status: active
 > responsibilities: |
   - Phase 6: quickstart, API key setup, sandbox authoring guide, tool
     reference, link to this AST-MD.
@@ -867,7 +881,7 @@
 
 ### aiwb-file-0032 {aiwb-file-0032}
 > type: file
-> path: src/sandbox/seeds/text-summarizer.ts
+> path: src/sandbox/seeds/tt-summarizer.ts
 > role: target
 > include: full
 > status: active
@@ -969,13 +983,37 @@
 > status: active
 > description: README — quickstart, architecture, sandbox authoring, tools, permissions
 
-### aiwb-file-0028.1 {aiwb-file-0028.1}
+### aiwb-file-0028.1 {aiwb-file-0028.1} {auto-aiwb-file-0028-1-aiwb-file-0028-1-jzogs3}
 > type: file
 > path: docs/sandbox-authoring.md
 > role: target
 > include: full
 > status: active
 > description: Sandbox authoring guide with manifest fields, script format, capability API
+
+### aiwb-file-0046 {aiwb-file-0046}
+> type: file
+> path: src/ui/settings-dialog.tsx
+> role: target
+> include: full
+> status: active
+> description: Settings dialog for entering apiKey, baseUrl, model, temperature, maxTokens; persists via shared/settings
+
+### aiwb-file-0060 {aiwb-file-0060}
+> type: file
+> path: src/sandbox/selftest.ts
+
+### aiwb-file-0061 {aiwb-file-0061}
+> type: file
+> path: scripts/test-sandbox-api.mjs
+
+### aiwb-file-0062 {aiwb-file-0062}
+> type: file
+> path: scripts/README.md
+
+### aiwb-file-0063 {aiwb-file-0063}
+> type: file
+> path: src/workers/response.ts
 
 ## SPEC {auto-spec-0001}
 
@@ -1053,7 +1091,7 @@
   
   ## Text-first interaction (UX principle, added after Phase 4)
   The chat interface is the PRIMARY surface. Every capability reachable via a UI
-  control MUST also be reachable via natural language and/or typed commands:
+  control ST also be reachable via natural language and/or typed commands:
   
     - Confirmation: user can type "approved" OR click a Run button.
       The AI accepts both. The confirmation protocol is:
@@ -1095,7 +1133,7 @@
   The 1m26s run proves the underlying compute works once the correct primitives
   exist. The fix wasn't "debug harder" — it was "add ctx.audio.decode as a
   first-class capability so future audio sandboxes don't have to fight library
-  loading".
+  loing".
   
   Pattern for future capability additions:
     - If AI hits the SAME wall 2+ times → it's a capability gap, not a fixable
@@ -1104,6 +1142,30 @@
       Candidates for future: ctx.ai.complete (LLM calls), ctx.crypto.hash,
       ctx.image.resize — anything with a native browser API unavailable in
       workers or with a WASM-loading dance.
+  
+  ## Test-failure triage: check the predicate chain first (observed)
+  When a unit test says "expected X, got default Y" and the code at the fix
+  site looks correct, check whether the branch that would apply the fix is
+  actually reached. A shared "is X-like" predicate earlier in the function
+  can misclassify the input and route it to a different branch.
+  
+  In the v1.0.2 normalizeResponse bug:
+    - 2 tests failed asserting explicit content-type was used
+    - The AI applied the fix to the plain-object branch (correct on paper)
+    - Tests still failed — because isResponseLike() was matching plain objects
+      (they have status/headers/body as own properties), so the plain-object
+      branch was never reached
+    - The AI's second pass (re-reviewing the code) concluded the code was
+      correct and returned a no-op — the AI's no-op is not proof of correctness
+  
+  Lesson: when the AI returns no-op on a fix round and tests still fail, trace
+  the input through the whole function manually. The default/fallback value
+  being reported ("got application/octet-stream") is a hint that some branch
+  setting the same default elsewhere is being taken instead.
+  
+  Brittle "is X-like" checks should validate a *behavioral* trait of the type
+  (for Headers: `typeof headers.forEach === 'function'`), not just the presence
+  of the property. Presence alone catches plain objects too.
 
 ### aiwb-spec-0002 {aiwb-spec-0002}
 > type: spec
@@ -1134,10 +1196,14 @@
 ## CHANGELOG {astwb-changelog-0001}
 > description: "reverse-chronological.                            > format: - YYYY-MM-DD · author · NODE_ID · summary"
 > entries: |
-  v1.0 SHIPPED. Full loop verified end-to-end: chat → AI authors sandbox → install dialog (view code) → install → enqueue → permission gate → approve → WASM/API compute → result → AI summarizes. Verified with: hello-world, file-indexer (3 files), csv-profiler (opfs:write gate), local-transcriber (126s MP3 → 34-segment Whisper tiny transcript fully local). All 4 success criteria in GOAL met.
-  Phase 4 complete: AI Bridge end-to-end. Verified: chat → author sandbox → preview dialog → install → enqueueTask → permission gate → user confirm (via chat 'approved' or Run button) → task runs → result reported. Advancing to Phase 5: Task Manager UI.
+  test
+  test
+  test
+  2026-12-22 · ai · 766bb1676cef · OPFS download feature shipped (files.tsx + styles.css via develop→accept)
+  v1.0 SHIPPED. Full loop verified end-to-end: chat → AI authors sandbox → install dialog (view code) → install → enqueue → permission gate → approve → WASM/API compute → result → AI summarizes. Verified with: helloorld, file-indexer (3 files), csv-profiler (opfs:write gate), local-transcriber (126s MP3 → 34-segment Whisper tiny transcript fully local). All 4 success criteria in GOAL met.
+  Phase 4 complete: AI Bridge end-to-end. Verified: chat → author sandbox → preview dialog → install → enqueTask → permission gate → user confirm (via chat 'approved' or Run button) → task runs → result reported. Advancing to Phase 5: Task Manager UI.
   Phase 4 round 3 + schema enrichment complete: chat → AI authors → guardrails validate → preview dialog → user approves → registry persists → sandbox runs. Verified end-to-end with hello-world: single tool call, clean manifest, valid ESM script, result { message: 'hello, world' }. Advancing to round 4: wire 11 stub handlers to real systems.
-  Phase 4 round 1 + tools.ts fix complete. Actual exports: settings {getSetting, setSetting, getSettings, setSettings, clearSettings, DEFAULT_SETTINGS}; deepseek {chat}; tools {TOOLS(12), getTool, runTool, toOpenAITools}; bridge {runBridge}. Round 2: extend bridge for history + tool call reporting, create Chat UI, mount in App.tsx.
+  Phase 4 round 1 + tools.ts fix complete. Actual exports: settings {getSetting, setSetting, getSettings, setSettings, clearSettings, DEFAULT_SETTINGS}; deepseek {chat}; tools {TOOLS(12), getTool, runTool, toOpenAITools}; bridge {runBridge}. Round 2: extend bridge for history + toolall reporting, create Chat UI, mount in App.tsx.
   Phase 3 fully complete: queue + executor + SW coordinator + checkpoint/resume + boot-time interrupt on reload. Natural flow verified: enqueue → run → reload → interrupted (instant) → retry → resumed with indexed:5.
   Phase 3 round 5b: diagnosis — natural reload-resume failed because 60s STALE_MS wasn't met by freshly-killed task. Boot sw:scan fires but sees fresh task and skips. Fix: markAllRunningInterrupted on app boot. Single-tab safe; multi-tab limitation noted for later.
   Phase 3 round 4 verified: checkpoint/resume works end-to-end. Fresh run: 5 files, 856ms. Kill mid-run: checkpoint { next: 4, indexed: [4 items] }. Resume: starts at 4, completes all 5, identical paths to fresh. Round 5 (task-0012): post sw:scan on app boot so plain reload triggers stale-task scan.

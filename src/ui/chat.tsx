@@ -27,6 +27,12 @@ const RISKY_PERMISSIONS = new Set<string>([
   'ai:complete',
 ]);
 
+function isRiskyPermission(perm: string): boolean {
+  const parts = perm.split(':');
+  const base = parts.length >= 2 ? `${parts[0]}:${parts[1]}` : perm;
+  return RISKY_PERMISSIONS.has(base);
+}
+
 interface RunApprovalCardProps {
   sandboxId: string;
   permissions: string[];
@@ -50,7 +56,7 @@ function RunApprovalCard(props: RunApprovalCardProps) {
   const riskySet = new Set(
     riskyPermissions.length > 0
       ? riskyPermissions
-      : permissions.filter((p) => RISKY_PERMISSIONS.has(p)),
+      : permissions.filter((p) => isRiskyPermission(p)),
   );
   const paramsJson = JSON.stringify(params ?? {}, null, 2);
   const paramsDisplay =
