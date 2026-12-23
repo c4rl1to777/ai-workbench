@@ -315,6 +315,53 @@ export async function setCheckpoint(
   publishTaskUpdated(updated);
 }
 
+const TERMINAL_STATUSES: TaskStatus[] = [
+  'done',
+  'failed',
+  'cancelled',
+  'interrupted',
+];
+
+function isTerminal(status: TaskStatus): boolean {
+  return TERMINAL_STATUSES.includes(status);
+}
+
+export async function deleteTask(
+  id: TaskId,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const db = await getDb();
+  const tx = db.transaction('tasks', 'readwrite');
+  const store = tx.objectStore('tasks');
+  const existing = await store.get(id);
+  if (!existing) {
+    await tx.done;
+    return { ok: false, error: `task not found: ${id}` };
+  }
+  if (!isTerminal(existing.status)) {
+    await tx.done;
+    return { ok: false, error: 'task is still active — cancel it first' };
+  }
+  await store.delete(id);
+  await tx.done;
+  return { ok: true };
+}
+
+export async function deleteTerminal(): Promise<{ ok: true; removed: number }> {
+  const db = await getDb();
+  const tx = db.transaction('tasks', 'readwrite');
+  const store = tx.objectStore('tasks');
+  const all = await store.getAll();
+  let removed = 0;
+  for (const task of all) {
+    if (isTerminal(task.status)) {
+      await store.delete(task.id);
+      removed++;
+    }
+  }
+  await tx.done;
+  return { ok: true, removed };
+}
+
 export async function listStale(thresholdMs: number): Promise<TaskRecord[]> {
   const db = await getDb();
   const running = await db.getAllFromIndex('tasks', 'by-status', 'running');
@@ -360,4 +407,6 @@ export const queue = {
   setCheckpoint,
   listStale,
   markAllRunningInterrupted,
+  delete: deleteTask,
+  deleteTerminal,
 };

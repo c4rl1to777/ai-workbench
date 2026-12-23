@@ -119,62 +119,87 @@
 
 ### GLOBAL {state-global-0001}
 > current_phase: aiwb-phase-0007
-> ai_focus: "Fix isResponseLike: require headers.forEach — stops plain objects being misclassified"
-> iteration_goal: isResponseLike must return false for plain objects with a headers property that has no forEach. Only real Response/Headers-like objects should take the response-like branch. Test suite goes 122/122.
+> ai_focus: Sandbox reuse
+> iteration_goal: "AI chat reuses existing sandboxes: system prompt lists available sandboxes at chat start, prompt states reuse-first policy, createSandbox warns on duplicate permission+description overlap."
 > iteration_instructions: |
-  FIX ROUND. Root cause found: `isResponseLike` is too loose and matches
-  plain objects (which have status/headers/body as own properties), so
-  normalizeResponse never reaches the plain-object branch where the previous
-  fix lives.
+  Sandbox reuse — prefer existing sandboxes over creating new ones.
   
-  Diagnostic that proves it:
-    node --input-type=module -e "
-      import { normalizeResponse } from './src/workers/response.ts';
-      const r = normalizeResponse({ status:200, headers:{'Content-Type':'text/html'}, body:'x' });
-      console.log(r.headers['content-type']);
-    "
-    → prints 'application/octet-stream' (should be 'text/html')
+  ## Problem
+  In recent chats, the AI created a new sandbox (e.g. `write-hello-world-2`,
+  `add-local-clock`) for operations that `write-text-file` or other existing
+  sandboxes already cover. The user now has duplicate sandboxes and must
+  manually clean them up.
   
-  The Response-like branch's `if (typeof h.forEach === 'function')` fails for
-  plain-object headers (no forEach), so headers stays {} and the fallback sets
-  octet-stream.
+  ## Fix 1: expose the sandbox list in the system prompt
   
-  Fix (one line in src/workers/response.ts):
+  In the code that assembles the system prompt (likely src/ai/bridge.ts or
+  wherever DEFAULT_SYSTEM or similar is defined), prepend a "## Available
+  sandboxes" section that lists every registered sandbox. For each:
   
-  In `isResponseLike`, add a check that `v.headers.forEach` is a function.
-  This is the discriminator between a real Response (whose .headers is a
-  Headers instance with a forEach method) and a plain object literal:
+    - <id> (v<version>) [<perm1>, <perm2>, ...]
+          <one-line description>
   
-    function isResponseLike(v: unknown): v is {
-      status: number;
-      headers: { forEach: (cb: (v: string, k: string) => void) => void };
-      body: unknown;
-    } {
-      return (
-        !!v &&
-        typeof v === 'object' &&
-        typeof (v as { status?: unknown }).status === 'number' &&
-        'headers' in (v as object) &&
-        'body' in (v as object) &&
-        typeof ((v as { headers?: { forEach?: unknown } }).headers?.forEach) === 'function'
-      );
-    }
+  Pull the list from the registry at chat start. Include ids, versions,
+  permissions, and the description prop from the manifest. If there are
+  zero sandboxes, omit the section.
   
-  Do NOT change anything else — the plain-object branch (which has the
-  findHeader lookup and precedence chain) is already correct; it just wasn't
-  being reached.
+  ## Fix 2: reuse policy in the system prompt
   
-  Verify:
-    node scripts/test-sandbox-api.mjs
-    → expect 122 passed, 0 failed
+  Add the following paragraph to the system prompt, right after the sandbox
+  list:
   
-  Then quick manual check:
-    node --input-type=module -e "
-      import { normalizeResponse } from './src/workers/response.ts';
-      console.log(normalizeResponse({status:200, headers:{'Content-Type':'text/html'}, body:'x'}).headers);
-    "
-    → expect content-type: text/html
-> context_files: [aiwb-file-0063]
+  ---
+  Prefer reusing an existing sandbox over creating a new one.
+  
+  - Before calling createSandbox, scan "Available sandboxes" above.
+  - If any sandbox has the required permissions and its description matches
+    the operation you're about to perform, reuse it.
+  - Examples of common reusable sandboxes:
+      write-text-file  → any OPFS file write
+      virtual-web-server → serve OPFS files over virtual HTTP
+  - Creating a duplicate sandbox is a bug — the user then has to clean up
+    the Sandbox Explorer.
+  - If you believe a new sandbox is genuinely required (because no existing
+    one covers the operation, or the permissions differ), say so in the
+    chat before authoring it: "I'll create <id> because <reason>."
+  ---
+  
+  ## Fix 3: duplicate-detection warning on createSandbox
+  
+  In src/ai/tools.ts, in the createSandbox tool handler (or right before
+  it dispatches to registry.register), add a lightweight check:
+  
+  - Compute the new manifest's permission set.
+  - If any existing registered sandbox has the SAME permission set AND a
+    description whose Levenshtein-similarity or word-overlap with the new
+    description is above a simple threshold (or if the new sandbox's
+    description literally names an existing sandbox's name), return:
+  
+      {
+        ok: false,
+        error: "duplicate_suspect",
+        suspect: "<existing-id>",
+        message: "This sandbox has the same permissions as '<existing-id>'
+                  (description: '…'). Reuse it, or pass
+                  `params.intentional = true` to proceed anyway."
+      }
+  
+  The AI should then either reuse the existing sandbox or retry with
+  `intentional: true`. This is a safety net, not a hard block.
+  
+  ## Constraints
+  
+  - Do NOT change sandbox registration flow, queue execution, or the
+    permission-approval UI — those are separate rounds.
+  - Do NOT add new dependencies.
+  - Only touch: src/ai/bridge.ts (system prompt assembly), src/ai/tools.ts
+    (createSandbox guard), and src/ai/deepseek.ts if the system prompt
+    lives there.
+  - Emit `## UPDATE {aiwb-file-0018}` (bridge.ts) and
+    `## UPDATE {aiwb-file-0017}` (tools.ts) in your ast-md block.
+  
+  Next free new file id starts at aiwb-file-0073 upwards
+> context_files: [aiwb-file-0018, aiwb-file-0017, aiwb-file-0016, aiwb-file-0005, aiwb-file-0013, aiwb-file-0028]
 > last_build_id: ""
 > last_build_status: success
 
@@ -412,7 +437,7 @@
 > cost: A WebSocket server in v2 — out of scope for v1.
 
 ### DECISION_BUILD_TOOLING {aiwb-decision-0008}
-> description: Vite + TypeScript + vitest; Playwright for smoke tests only.
+> description: Vite + Typeript + vitest; Playwright for smoke tests only.
 > type: decision
 > rationale: |
   Vite's worker + SW import syntax and dev server are the smoothest for
@@ -747,7 +772,7 @@
   - Base URL https://api.deepseek.com; API key from IDB settings.
 
 ### FILE_TOOLS {aiwb-file-0017}
-> description: Tool registry mapping tool names to handlers + JSON schemas.
+> description: createSandbox warns on duplicate permission+description overlap unless intentional=true.
 > type: file
 > path: src/ai/tools.ts
 > role: target
@@ -760,7 +785,7 @@
     caller for the UI confirmation step.
 
 ### FILE_BRIDGE {aiwb-file-0018}
-> description: AI Bridge — tool execution loop and chat state.
+> description: System prompt now lists available sandboxes and states reuse-first policy.
 > type: file
 > path: src/ai/bridge.ts
 > role: target
@@ -901,7 +926,7 @@
 > role: target
 > include: full
 > status: active
-> description: Durable task queue over IDB tasks store — enqueue, atomic claimNext, start/heartbeat/finish/fail/cancel/retry, get/list/listStale.
+> description: Task queue with enqueue/list/claim/start/finish/fail/cancel/retry plus delete and deleteTerminal for terminal-state cleanup
 
 ### aiwb-file-0035 {aiwb-file-0035}
 > type: file
@@ -1014,6 +1039,30 @@
 ### aiwb-file-0063 {aiwb-file-0063}
 > type: file
 > path: src/workers/response.ts
+
+### aiwb-file-0070 {aiwb-file-0070}
+> type: file
+> path: src/ui/mini-browser.tsx
+> role: target
+> include: full
+> status: active
+> description: Floating OPFS-only mini-browser panel (Preact + htm) with drag/resize, path navigation, and inline rendering of html/images/text/downloads.
+
+### aiwb-file-0071 {aiwb-file-0071}
+> type: file
+> path: src/shared/chat-store.ts
+> role: target
+> include: full
+> status: active
+> description: IDB-backed chat persistence (list/get/save/delete/create)
+
+### aiwb-file-0072 {aiwb-file-0072}
+> type: file
+> path: src/ui/chats-sidebar.tsx
+> role: target
+> include: full
+> status: active
+> description: Sidebar listing chats with switch/new/rename/delete
 
 ## SPEC {auto-spec-0001}
 
@@ -1142,30 +1191,6 @@
       Candidates for future: ctx.ai.complete (LLM calls), ctx.crypto.hash,
       ctx.image.resize — anything with a native browser API unavailable in
       workers or with a WASM-loading dance.
-  
-  ## Test-failure triage: check the predicate chain first (observed)
-  When a unit test says "expected X, got default Y" and the code at the fix
-  site looks correct, check whether the branch that would apply the fix is
-  actually reached. A shared "is X-like" predicate earlier in the function
-  can misclassify the input and route it to a different branch.
-  
-  In the v1.0.2 normalizeResponse bug:
-    - 2 tests failed asserting explicit content-type was used
-    - The AI applied the fix to the plain-object branch (correct on paper)
-    - Tests still failed — because isResponseLike() was matching plain objects
-      (they have status/headers/body as own properties), so the plain-object
-      branch was never reached
-    - The AI's second pass (re-reviewing the code) concluded the code was
-      correct and returned a no-op — the AI's no-op is not proof of correctness
-  
-  Lesson: when the AI returns no-op on a fix round and tests still fail, trace
-  the input through the whole function manually. The default/fallback value
-  being reported ("got application/octet-stream") is a hint that some branch
-  setting the same default elsewhere is being taken instead.
-  
-  Brittle "is X-like" checks should validate a *behavioral* trait of the type
-  (for Headers: `typeof headers.forEach === 'function'`), not just the presence
-  of the property. Presence alone catches plain objects too.
 
 ### aiwb-spec-0002 {aiwb-spec-0002}
 > type: spec
@@ -1201,7 +1226,7 @@
   test
   2026-12-22 · ai · 766bb1676cef · OPFS download feature shipped (files.tsx + styles.css via develop→accept)
   v1.0 SHIPPED. Full loop verified end-to-end: chat → AI authors sandbox → install dialog (view code) → install → enqueue → permission gate → approve → WASM/API compute → result → AI summarizes. Verified with: helloorld, file-indexer (3 files), csv-profiler (opfs:write gate), local-transcriber (126s MP3 → 34-segment Whisper tiny transcript fully local). All 4 success criteria in GOAL met.
-  Phase 4 complete: AI Bridge end-to-end. Verified: chat → author sandbox → preview dialog → install → enqueTask → permission gate → user confirm (via chat 'approved' or Run button) → task runs → result reported. Advancing to Phase 5: Task Manager UI.
+  Phase 4omplete: AI Bridge end-to-end. Verified: chat → author sandbox → preview dialog → install → enqueTask → permission gate → user confirm (via chat 'approved' or Run button) → task runs → result reported. Advancing to Phase 5: Task Manager UI.
   Phase 4 round 3 + schema enrichment complete: chat → AI authors → guardrails validate → preview dialog → user approves → registry persists → sandbox runs. Verified end-to-end with hello-world: single tool call, clean manifest, valid ESM script, result { message: 'hello, world' }. Advancing to round 4: wire 11 stub handlers to real systems.
   Phase 4 round 1 + tools.ts fix complete. Actual exports: settings {getSetting, setSetting, getSettings, setSettings, clearSettings, DEFAULT_SETTINGS}; deepseek {chat}; tools {TOOLS(12), getTool, runTool, toOpenAITools}; bridge {runBridge}. Round 2: extend bridge for history + toolall reporting, create Chat UI, mount in App.tsx.
   Phase 3 fully complete: queue + executor + SW coordinator + checkpoint/resume + boot-time interrupt on reload. Natural flow verified: enqueue → run → reload → interrupted (instant) → retry → resumed with indexed:5.

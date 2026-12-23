@@ -77,7 +77,9 @@ export async function listSandboxPrefixes(): Promise<
         resolve([]);
       }
     };
-    reg.active.postMessage({ type: 'sandbox:listPrefixes' }, [channel.port2]);
+    if (reg.active) {
+	reg.active.postMessage({ type: 'sandbox:listPrefixes' }, [channel.port2]);
+    }  
     setTimeout(() => resolve([]), 2000);
   });
 }

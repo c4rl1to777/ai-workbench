@@ -1,23 +1,19 @@
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { runBridge } from '../ai/bridge';
 import { runTool } from '../ai/tools';
 import { SandboxPreview } from './sandbox-preview';
 import { registry } from '../sandbox/registry';
 import type { SandboxManifest } from '../sandbox/manifest';
+import type { ChatMessage, ChatRecord, ChatToolCall } from '../shared/types';
+import {
+  createChat,
+  deleteChat,
+  listChats,
+  saveChat,
+} from '../shared/chat-store';
+import { ChatsSidebar } from './chats-sidebar';
 
-export interface ChatToolCall {
-  name: string;
-  args: unknown;
-  result: unknown;
-  confirmation?: 'pending' | 'installed' | 'rejected';
-  installedId?: string;
-}
-
-export interface ChatMessage {
-  role: 'user' | 'assistant';
-  content: string;
-  toolCalls?: ChatToolCall[];
-}
+export type { ChatMessage, ChatToolCall };
 
 const RISKY_PERMISSIONS = new Set<string>([
   'opfs:write',
@@ -95,10 +91,102 @@ function RunApprovalCard(props: RunApprovalCardProps) {
 }
 
 export function ChatPanel() {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chats, setChats] = useState<ChatRecord[]>([]);
+  const [currentChatId, setCurrentChatId] = useState<string | null>(null);
+  const [currentChat, setCurrentChat] = useState<ChatRecord | null>(null);
   const [inputText, setInputText] = useState<string>('');
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
   const listRef = useRef<HTMLDivElement | null>(null);
+
+  const messages: ChatMessage[] = currentChat?.messages ?? [];
+
+  const refreshChats = async () => {
+    const list = await listChats();
+    setChats(list);
+    return list;
+  };
+
+  const loadChat = async (id: string) => {
+    const list = await refreshChats();
+    const found = list.find((c) => c.id === id) ?? null;
+    setCurrentChatId(found?.id ?? null);
+    setCurrentChat(found);
+  };
+
+  useEffect(() => {
+    void (async () => {
+      const list = await listChats();
+      if (list.length === 0) {
+        const fresh = await createChat();
+        setChats([fresh]);
+        setCurrentChatId(fresh.id);
+        setCurrentChat(fresh);
+      } else {
+        setChats(list);
+        setCurrentChatId(list[0].id);
+        setCurrentChat(list[0]);
+      }
+    })();
+  }, []);
+
+  const persistChat = async (record: ChatRecord) => {
+    await saveChat(record);
+    setCurrentChat(record);
+    await refreshChats();
+  };
+
+  const setMessages = (
+    updater: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[]),
+  ) => {
+    setCurrentChat((prev) => {
+      if (!prev) return prev;
+      const prevMsgs = prev.messages;
+      const nextMsgs =
+        typeof updater === 'function' ? updater(prevMsgs) : updater;
+      return { ...prev, messages: nextMsgs };
+    });
+  };
+
+  const handleSwitch = async (id: string) => {
+    if (isStreaming) return;
+    await loadChat(id);
+  };
+
+  const handleNew = async () => {
+    if (isStreaming) return;
+    const fresh = await createChat();
+    await refreshChats();
+    setCurrentChatId(fresh.id);
+    setCurrentChat(fresh);
+  };
+
+  const handleDelete = async (id: string) => {
+    if (isStreaming) return;
+    await deleteChat(id);
+    const list = await refreshChats();
+    if (list.length === 0) {
+      const fresh = await createChat();
+      setChats([fresh]);
+      setCurrentChatId(fresh.id);
+      setCurrentChat(fresh);
+      return;
+    }
+    if (id === currentChatId) {
+      setCurrentChatId(list[0].id);
+      setCurrentChat(list[0]);
+    }
+  };
+
+  const handleRename = async (id: string, title: string) => {
+    const list = await listChats();
+    const target = list.find((c) => c.id === id);
+    if (!target) return;
+    await saveChat({ ...target, title });
+    await refreshChats();
+    if (id === currentChatId) {
+      setCurrentChat({ ...target, title });
+    }
+  };
 
   const updateToolCallConfirmation = (
     msgIdx: number,
@@ -233,18 +321,34 @@ export function ChatPanel() {
 
   const send = async () => {
     const text = inputText.trim();
-    if (!text || isStreaming) return;
+    if (!text || isStreaming || !currentChat) return;
 
-    const history = messages.map((m) => ({ role: m.role, content: m.content }));
+    const history = messages
+      .filter((m) => m.role === 'user' || m.role === 'assistant')
+      .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
 
-    setMessages((prev) => [
-      ...prev,
-      { role: 'user', content: text },
-      { role: 'assistant', content: '' },
-    ]);
+    const now = Date.now();
+    const userMsg: ChatMessage = { role: 'user', content: text, ts: now };
+    const assistantMsg: ChatMessage = {
+      role: 'assistant',
+      content: '',
+      ts: now + 1,
+    };
+
+    const baseChat: ChatRecord = {
+      ...currentChat,
+      title:
+        currentChat.title === 'New chat' || currentChat.title === ''
+          ? text.slice(0, 40)
+          : currentChat.title,
+      messages: [...currentChat.messages, userMsg, assistantMsg],
+    };
+
+    setCurrentChat(baseChat);
     setInputText('');
     setIsStreaming(true);
     scrollToBottom();
+    await persistChat(baseChat);
 
     try {
       const result = await runBridge(text, {
@@ -255,8 +359,10 @@ export function ChatPanel() {
         onToolResult: (name, res) => updateLastToolCall(name, res),
       });
 
-      setMessages((prev) => {
-        const next = prev.slice();
+      let finalChat: ChatRecord | null = null;
+      setCurrentChat((prev) => {
+        if (!prev) return prev;
+        const next = prev.messages.slice();
         for (let i = next.length - 1; i >= 0; i -= 1) {
           if (next[i].role === 'assistant') {
             const prevCalls = next[i].toolCalls ?? [];
@@ -289,20 +395,26 @@ export function ChatPanel() {
             break;
           }
         }
-        return next;
+        finalChat = { ...prev, messages: next };
+        return finalChat;
       });
+      if (finalChat) await persistChat(finalChat);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setMessages((prev) => {
-        const next = prev.slice();
+      let errChat: ChatRecord | null = null;
+      setCurrentChat((prev) => {
+        if (!prev) return prev;
+        const next = prev.messages.slice();
         for (let i = next.length - 1; i >= 0; i -= 1) {
           if (next[i].role === 'assistant') {
             next[i] = { ...next[i], content: `Error: ${msg}` };
             break;
           }
         }
-        return next;
+        errChat = { ...prev, messages: next };
+        return errChat;
       });
+      if (errChat) await persistChat(errChat);
     } finally {
       setIsStreaming(false);
       scrollToBottom();
@@ -316,15 +428,28 @@ export function ChatPanel() {
     }
   };
 
-  const clearChat = () => {
-    if (isStreaming) return;
-    setMessages([]);
+  const clearChat = async () => {
+    if (isStreaming || !currentChat) return;
+    const cleared: ChatRecord = { ...currentChat, messages: [] };
+    setCurrentChat(cleared);
+    await persistChat(cleared);
   };
 
   return (
+    <div class="chat-shell">
+      <ChatsSidebar
+        chats={chats}
+        currentId={currentChatId}
+        busy={isStreaming}
+        onSwitch={(id) => void handleSwitch(id)}
+        onNew={() => void handleNew()}
+        onDelete={(id) => void handleDelete(id)}
+        onRename={(id, title) => void handleRename(id, title)}
+      />
+      <div class="chat-main">
     <div class="chat-panel">
       <div class="chat-toolbar">
-        <button type="button" onClick={clearChat} disabled={isStreaming}>
+        <button type="button" onClick={() => void clearChat()} disabled={isStreaming}>
           Clear
         </button>
       </div>
@@ -431,6 +556,8 @@ export function ChatPanel() {
         <button type="button" onClick={() => void send()} disabled={isStreaming}>
           Send
         </button>
+      </div>
+    </div>
       </div>
     </div>
   );

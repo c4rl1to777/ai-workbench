@@ -114,13 +114,64 @@ export function TaskManager() {
     }
   };
 
+  const handleDelete = async (id: string) => {
+    const shortId = id.slice(0, 8);
+    if (!confirm(`Delete task ${shortId}?`)) return;
+    try {
+      const res = await queue.delete(id);
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const terminalCount = tasks.filter(
+    (t) =>
+      t.status === 'done' ||
+      t.status === 'failed' ||
+      t.status === 'cancelled' ||
+      t.status === 'interrupted',
+  ).length;
+
+  const handleClear = async () => {
+    const n = terminalCount;
+    if (n === 0) return;
+    if (
+      !confirm(
+        `Remove ${n} finished task${n === 1 ? '' : 's'}? This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await queue.deleteTerminal();
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   return (
     <div class="task-manager">
       <div class="task-manager-header">
         <h2>Tasks</h2>
-        <button type="button" onClick={() => void refresh()}>
-          Refresh
-        </button>
+        <div class="task-manager-toolbar">
+          <button
+            type="button"
+            class="btn-clear"
+            disabled={terminalCount === 0}
+            onClick={() => void handleClear()}
+          >
+            {terminalCount > 0 ? `Clear (${terminalCount})` : 'Clear'}
+          </button>
+          <button type="button" onClick={() => void refresh()}>
+            Refresh
+          </button>
+        </div>
       </div>
       {error && <div class="task-manager-error">Error: {error}</div>}
       {tasks.length === 0 && (
@@ -136,6 +187,11 @@ export function TaskManager() {
             task.status === 'running';
           const canRetry =
             task.status === 'failed' || task.status === 'interrupted';
+          const isTerminal =
+            task.status === 'done' ||
+            task.status === 'failed' ||
+            task.status === 'cancelled' ||
+            task.status === 'interrupted';
           return (
             <li key={task.id} class="task-row">
               <div class="task-row-top">
@@ -171,6 +227,17 @@ export function TaskManager() {
                     onClick={() => void handleRetry(task.id)}
                   >
                     Retry
+                  </button>
+                )}
+                {isTerminal && (
+                  <button
+                    type="button"
+                    class="task-delete"
+                    title="Delete task"
+                    aria-label="Delete task"
+                    onClick={() => void handleDelete(task.id)}
+                  >
+                    ✕
                   </button>
                 )}
               </div>

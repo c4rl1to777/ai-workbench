@@ -378,10 +378,33 @@ const BANNED_SCRIPT_PATTERNS: { pattern: RegExp; reason: string }[] = [
 
 const REMOTE_IMPORT_PATTERN = /\bimport\s*\(\s*['"`]https?:\/\//;
 
+function normalizePermissionSet(perms: readonly string[]): string {
+  return [...new Set(perms)].sort().join('|');
+}
+
+function wordOverlapRatio(a: string, b: string): number {
+  const tokenize = (s: string): Set<string> =>
+    new Set(
+      s
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length > 2),
+    );
+  const wa = tokenize(a);
+  const wb = tokenize(b);
+  if (wa.size === 0 || wb.size === 0) return 0;
+  let shared = 0;
+  for (const w of wa) {
+    if (wb.has(w)) shared += 1;
+  }
+  return shared / Math.min(wa.size, wb.size);
+}
+
 const createSandboxHandler: ToolHandler = async (args) => {
-  const { manifest, script } = (args ?? {}) as {
+  const { manifest, script, intentional } = (args ?? {}) as {
     manifest?: unknown;
     script?: unknown;
+    intentional?: unknown;
   };
 
   if (!manifest || typeof manifest !== 'object') {
@@ -432,6 +455,39 @@ const createSandboxHandler: ToolHandler = async (args) => {
         script.length +
         '); refuse to auto-register',
     };
+  }
+
+  if (intentional !== true) {
+    try {
+      const existing = await registry.list();
+      const newPermKey = normalizePermissionSet(parsed.permissions);
+      const newDesc = parsed.description || '';
+      const newIdLower = parsed.id.toLowerCase();
+      for (const sb of existing) {
+        if (sb.id === parsed.id) continue;
+        const samePerms =
+          normalizePermissionSet(sb.permissions) === newPermKey;
+        if (!samePerms) continue;
+        const overlap = wordOverlapRatio(newDesc, sb.description || '');
+        const namesExisting =
+          newDesc.toLowerCase().includes(sb.id.toLowerCase()) ||
+          newDesc.toLowerCase().includes((sb.name || '').toLowerCase()) ||
+          newIdLower.includes(sb.id.toLowerCase());
+        if (overlap >= 0.5 || namesExisting) {
+          return {
+            ok: false,
+            error: 'duplicate_suspect',
+            suspect: sb.id,
+            message:
+              `This sandbox has the same permissions as '${sb.id}' ` +
+              `(description: '${sb.description}'). Reuse it, or pass ` +
+              '`intentional = true` to proceed anyway.',
+          };
+        }
+      }
+    } catch {
+      /* duplicate check is best-effort */
+    }
   }
 
   return {
@@ -551,6 +607,12 @@ export const TOOLS: ToolDef[] = [
             'Signature: export async function <entry>(ctx, params) { ... }. ' +
             'ctx has: fs, fetch, progress, checkpoint, resumeData, params. ' +
             'Return a JSON-serializable value.',
+        },
+        intentional: {
+          type: 'boolean',
+          description:
+            'Set true to bypass the duplicate-sandbox warning when an existing ' +
+            'sandbox has the same permissions and a similar description.',
         },
       },
       required: ['manifest', 'script'],

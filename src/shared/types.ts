@@ -39,6 +39,31 @@ export interface ToolCall {
   createdAt: number;
 }
 
+export interface ChatToolCall {
+  name: string;
+  args: unknown;
+  result: unknown;
+  confirmation?: 'pending' | 'installed' | 'rejected';
+  installedId?: string;
+}
+
+export interface ChatMessage {
+  role: 'user' | 'assistant' | 'system' | 'tool';
+  content: string;
+  toolCalls?: ChatToolCall[];
+  toolCallId?: string;
+  name?: string;
+  ts: number;
+}
+
+export interface ChatRecord {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  messages: ChatMessage[];
+}
+
 export interface ToolResult {
   callId: ToolCallId;
   ok: boolean;

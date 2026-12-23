@@ -4,12 +4,14 @@ import { SandboxesPanel } from '../ui/sandboxes';
 import { ChatPanel } from '../ui/chat';
 import { TaskManager } from '../ui/tasks';
 import { SettingsDialog } from '../ui/settings-dialog';
+import { MiniBrowser } from '../ui/mini-browser';
 
 export function App() {
   const [status, setStatus] = useState<string>('ping pending…');
   const [filesOpen, setFilesOpen] = useState<boolean>(false);
   const [sandboxesOpen, setSandboxesOpen] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [browserOpen, setBrowserOpen] = useState<boolean>(false);
 
   useEffect(() => {
     const onPing = (ev: Event) => {
@@ -31,6 +33,9 @@ export function App() {
         </button>
         <button type="button" onClick={() => setSandboxesOpen((v) => !v)}>
           Sandboxes
+        </button>
+        <button type="button" onClick={() => setBrowserOpen((v) => !v)}>
+          Browser
         </button>
         <button type="button" onClick={() => setSettingsOpen(true)}>
           Settings
@@ -55,6 +60,9 @@ export function App() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
       />
+      {browserOpen && (
+        <MiniBrowser onClose={() => setBrowserOpen(false)} />
+      )}
       <footer class="app-status">status: {status}</footer>
     </div>
   );

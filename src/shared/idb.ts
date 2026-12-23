@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type {
+  ChatRecord,
   FSHandleRef,
   SandboxId,
   SandboxManifest,
@@ -33,10 +34,17 @@ export interface HaukiDB extends DBSchema {
     key: string;
     value: unknown;
   };
+  chats: {
+    key: string;
+    value: ChatRecord;
+    indexes: {
+      'by-updated': number;
+    };
+  };
 }
 
 const DB_NAME = 'hauki';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 let dbPromise: Promise<IDBPDatabase<HaukiDB>> | null = null;
 
@@ -66,6 +74,10 @@ export function getDb(): Promise<IDBPDatabase<HaukiDB>> {
         }
         if (!db.objectStoreNames.contains('kv')) {
           db.createObjectStore('kv');
+        }
+        if (!db.objectStoreNames.contains('chats')) {
+          const chats = db.createObjectStore('chats', { keyPath: 'id' });
+          chats.createIndex('by-updated', 'updatedAt');
         }
       },
     });
