@@ -8,6 +8,8 @@ import {
   discoverService,
   listOperations,
   requiresWorkspace,
+  getServiceCallTrace,
+  probeServeUrl,
 } from '../services/call';
 
 export interface ToolHandler {
@@ -702,6 +704,31 @@ const discoverServiceHandler: ToolHandler = async (args) => {
   }
 };
 
+const getServiceCallTraceHandler: ToolHandler = async (args) => {
+  try {
+    const { limit } = (args ?? {}) as { limit?: unknown };
+    const all = getServiceCallTrace();
+    const n =
+      typeof limit === 'number' && limit > 0 ? Math.floor(limit) : all.length;
+    return { ok: true, data: all.slice(-n) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const probeServeUrlHandler: ToolHandler = async (args) => {
+  try {
+    const { url } = (args ?? {}) as { url?: unknown };
+    if (typeof url !== 'string' || url.length === 0) {
+      return { ok: false, error: 'url is required and must be a non-empty string' };
+    }
+    const res = await probeServeUrl(url);
+    return { ok: true, data: res };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
 const checkServiceHandler: ToolHandler = async (args) => {
   try {
     const { id } = (args ?? {}) as { id?: unknown };
@@ -1169,6 +1196,47 @@ export const TOOLS: ToolDef[] = [
       required: ['id'],
     },
     handler: checkServiceHandler,
+  },
+  {
+    name: 'getServiceCallTrace',
+    description:
+      'Return the recent service-call audit log (last ~200 calls): for each ' +
+      'call, the service id, operation, HTTP method, full URL, request body, ' +
+      'HTTP status, response body, error, duration and whether a bearer token ' +
+      'was attached. Use this to diagnose "the AI says it called the host but ' +
+      'nothing happened" — it shows exactly what was sent and what came back.',
+    parameters: {
+      type: 'object',
+      properties: {
+        limit: {
+          type: 'number',
+          description: 'Return only the last N entries (default: all).',
+        },
+      },
+      required: [],
+    },
+    handler: getServiceCallTraceHandler,
+  },
+  {
+    name: 'probeServeUrl',
+    description:
+      'GET a URL from the browser\'s own network context and report whether it ' +
+      'is reachable. Use this to test whether a serve started on the host is ' +
+      'actually reachable from the user\'s browser tab (e.g. ' +
+      '"http://localhost:8090/hello.txt"). If the host\'s own probe succeeded ' +
+      'but this fails, the host is on a different machine or bound to loopback ' +
+      'there — the browser cannot reach it via localhost.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: {
+          type: 'string',
+          description: 'Full URL to GET, e.g. "http://localhost:8090/hello.txt".',
+        },
+      },
+      required: ['url'],
+    },
+    handler: probeServeUrlHandler,
   },
 ];
 

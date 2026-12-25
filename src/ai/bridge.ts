@@ -122,6 +122,24 @@ Rules:
 - A sandbox may declare "net:service:<id>" to call a specific service from
   inside the worker via ctx.service.call(operation, args). The service must
   still declare the operation in its capabilities.
+- serve.start returns { serveId, port, proxyUrl, pid, startedAt }. The server
+  is a child process of the host, bound to 127.0.0.1 on the HOST machine. It
+  is NOT reachable from the user's browser tab unless the host is the same
+  machine AND the port is reachable there. The host's own readiness probe
+  succeeding only proves the server works on the host — it does NOT prove the
+  user can reach it. To check reachability from the browser, call
+  probeServeUrl({ url: "http://localhost:<port>/..." }). If that fails while
+  serve.list shows the server alive, tell the user the host is on a different
+  machine (or bound to loopback) and they need the host's real address, not
+  localhost. Do NOT claim "the server is up and serving" without a
+  probeServeUrl check.
+- serve.list returns { services: [...] } — an EMPTY array means no servers are
+  running. If the user says "I can't see the page", call serve.list FIRST to
+  confirm the server is still alive before blaming CORS or binding.
+- getServiceCallTrace() returns the recent service-call audit log: every
+  callService attempt with its URL, HTTP status, response body and error. Use
+  it when the user says "the AI claims it did X but I see no trace" — it shows
+  exactly what was sent and what came back.
 
 Capability names:
 - Hosts may advertise short scope names ("exec", "fs:read", "fs:write",

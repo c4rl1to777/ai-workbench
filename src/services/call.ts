@@ -35,6 +35,49 @@ export interface CallServiceResult {
   error?: string;
 }
 
+export interface ServiceCallTrace {
+  ts: number;
+  serviceId: string;
+  operation: string;
+  method: string;
+  url: string;
+  requestBody?: unknown;
+  httpStatus?: number;
+  responseBody?: unknown;
+  error?: string;
+  durationMs: number;
+  hadToken: boolean;
+}
+
+const TRACE_LIMIT = 200;
+const traceLog: ServiceCallTrace[] = [];
+
+function pushTrace(trace: ServiceCallTrace): void {
+  traceLog.push(trace);
+  if (traceLog.length > TRACE_LIMIT) {
+    traceLog.splice(0, traceLog.length - TRACE_LIMIT);
+  }
+  try {
+    // eslint-disable-next-line no-console
+    console.debug(
+      `[service-call] ${trace.operation} ${trace.method} ${trace.url} -> ` +
+        `${trace.httpStatus ?? 'ERR'} (${trace.durationMs}ms)` +
+        (trace.error ? ` error=${trace.error}` : ''),
+      trace,
+    );
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getServiceCallTrace(): ServiceCallTrace[] {
+  return traceLog.slice();
+}
+
+export function clearServiceCallTrace(): void {
+  traceLog.length = 0;
+}
+
 interface OperationDef {
   method: string;
   path: (args: Record<string, unknown>) => string;
@@ -396,7 +439,24 @@ export async function callService(
       init.body = JSON.stringify(args ?? {});
     }
 
-    const res = await fetch(url, init);
+    const traceStarted = Date.now();
+    let res: Response;
+    try {
+      res = await fetch(url, init);
+    } catch (fetchErr) {
+      pushTrace({
+        ts: Date.now(),
+        serviceId: id,
+        operation,
+        method: op.method,
+        url,
+        requestBody: op.method !== 'GET' && op.method !== 'DELETE' ? args : undefined,
+        error: fetchErr instanceof Error ? fetchErr.message : String(fetchErr),
+        durationMs: Date.now() - traceStarted,
+        hadToken: !!token,
+      });
+      throw fetchErr;
+    }
     const text = await res.text();
     let parsed: unknown = text;
     try {
@@ -404,6 +464,18 @@ export async function callService(
     } catch {
       /* keep text */
     }
+    pushTrace({
+      ts: Date.now(),
+      serviceId: id,
+      operation,
+      method: op.method,
+      url,
+      requestBody: op.method !== 'GET' && op.method !== 'DELETE' ? args : undefined,
+      httpStatus: res.status,
+      responseBody: parsed,
+      durationMs: Date.now() - traceStarted,
+      hadToken: !!token,
+    });
     if (!res.ok) {
       const detail =
         parsed && typeof parsed === 'object'
@@ -441,5 +513,28 @@ export async function callService(
       /* ignore */
     }
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/**
+ * Probe a serve URL from the browser's own network context. This is the
+ * definitive test for "the host says the server is up but my tab can't reach
+ * it": if this fetch fails while the host's own probe succeeded, the host is
+ * on a different machine (or bound to loopback on that machine) and the
+ * browser cannot reach it via localhost.
+ */
+export async function probeServeUrl(
+  url: string,
+): Promise<{ ok: boolean; status?: number; error?: string; durationMs: number }> {
+  const started = Date.now();
+  try {
+    const res = await fetch(url, { method: 'GET' });
+    return { ok: res.ok, status: res.status, durationMs: Date.now() - started };
+  } catch (e) {
+    return {
+      ok: false,
+      error: e instanceof Error ? e.message : String(e),
+      durationMs: Date.now() - started,
+    };
   }
 }

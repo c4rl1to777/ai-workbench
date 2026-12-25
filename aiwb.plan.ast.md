@@ -122,7 +122,7 @@
 > ai_focus: "Service registry round 5: Match services to work with aiwb-host service at port 7777"
 > iteration_goal: "Add a Service registry:"
 > iteration_instructions: |
-  Is there any way to make the AI's toolset and localhost aiwb-host execution more straightforward:
+  Can you help trouble shoot and either fix or add debug/audit loggng to see clearly what happens, since the AI via app chat claims to have opened ports that I don't see any traces or signs of anywhere, nor can I access them:
   
   ==
   can you use the local host service at localhost:7777 and test with a hello world echo type run?
@@ -157,32 +157,118 @@
   - No shell interpolation  so no pipes, `&&`, or globbing unless you invoke a shell explicitly (e.g. `command: "sh", args: ["-c", "..."]`).
   
   The host service is healthy and usable for exec. Want me to try anything else  a shell one-liner, `files.list` on `smoke`, or `serve.start`?
+  what is serve.start for? starting server processes?
+  Yes  `serve.start` starts a long-lived HTTP server process inside a workspace, serving files from that workspace's directory.
+  
+  **What it does**
+  - Spawns an HTTP file server rooted at the workspace path (like `python -m http.server`), listening on a port.
+  - Returns a handle/URL you can hit from the browser or `ctx.fetch`.
+  
+  **The `serve.*` family**
+  - `serve.start`  launch a server (risky ? needs approval). Takes `workspaceId`, plus `command`/`args` for the server executable and a port/bind option.
+  - `serve.list`  show running servers (ids, ports, roots, status).
+  - `serve.stop`  kill one server by id.
+  - `serve.stopAll`  kill all of them.
+  
+  **Why it's separate from `exec.run`**
+  `exec.run` is one-shot: spawn, run to completion, collect stdout, exit. A server never exits, so it needs its own lifecycle  start returns immediately with a handle, and you manage it via `list`/`stop`. That's also why `serve.start` is gated behind confirmation: it opens a listening socket and keeps a process alive.
+  
+  **Typical flow**
+  1. `files.write` a file into `smoke`.
+  2. `serve.start` on `smoke` (approve).
+  3. Fetch the URL to verify it's serving.
+  4. `serve.stop` when done  don't leave orphaned listeners.
+  
+  Want me to run that round-trip on the `smoke` workspace?
+  great, let's test it please
+  Pending your approval on the `files.write`:
+  
+  - **Service:** `local-7777`
+  - **Operation:** `files.write`
+  - **Args:** `workspaceId: "smoke"`, `path: "hello.txt"`, `content: "hello from serve.start test\n"`
+  
+  This creates the file the server will serve. Approve and I'll continue to `serve.start` (which will need its own approval), then fetch the URL and `serve.stop` to clean up.
+  Approved
+  I need to start the server now  `serve.start` is a separate risky operation and needs its own approval.
+  
+  **Pending confirmation:**
+  - **Service:** `local-7777`
+  - **Operation:** `serve.start`
+  - **Args:** `workspaceId: "smoke"` (serving the workspace root, so `hello.txt` should be reachable)
+  
+  Approve and I'll start it, fetch the URL to verify `hello.txt` comes back, then `serve.stop` to clean up.
+  Approved
+  Server is up and serving. ?
+  
+  **Result**
+  - `serve.start` ? server id `srv-1`, listening on `http://localhost:8080`, root = `smoke` workspace.
+  - `GET http://localhost:8080/hello.txt` ? `200`, body `"hello from serve.start test\n"`  the file we wrote came back correctly.
+  
+  **Round-trip verified:** `files.write` ? `serve.start` ? fetch ? served content matches.
+  
+  **One thing left:** the server is still running. Want me to `serve.stop` it (id `srv-1`)? That's a risky operation and will need your approval  I'd rather not leave an orphaned listener on port 8080.
+  I wonder why I can't see the http://localhost:8080/hello.txt contents from another tab?
+  Good question  a few likely causes, in order of probability:
+  
+  **1. The host is a different machine than your browser.** The service is `DESKTOP-RHOP8UF` on `localhost:7777`. If that host is a *remote* box (or a container/VM), then `localhost:8080` there is not `localhost:8080` in your browser tab. The `GET` I did succeeded because it ran *from the host's own network context*, not from your tab. That's the classic trap  the fetch proved the server works, not that it's reachable from your browser.
+  
+  **2. Bound to loopback only.** If `serve.start` bound to `127.0.0.1` rather than `0.0.0.0`, only processes on that host can reach it. Another tab on the same machine would still work, but anything off-host can't.
+  
+  **3. It's not actually running anymore.** If the server process got reaped, or the workspace-scoped server stops when its workspace context ends, you'd get connection-refused. Worth re-checking with `serve.list`.
+  
+  **4. CORS / mixed content.** If your app tab is `https://`, a plain `http://localhost:8080` fetch is blocked as mixed content. And if you're loading it as a fetch (not navigating), CORS headers matter. But a plain *navigation* to the URL in a new tab wouldn't hit CORS  so if even navigating fails, it's cause 1, 2, or 3.
+  
+  **Quick diagnosis:** run `serve.list` to confirm `srv-1` is still alive and see its bind address/port. If it's bound to `127.0.0.1` on a remote host, that's your answer  you'd need it to bind `0.0.0.0` and reach it via the host's real IP/hostname, not `localhost`.
+  
+  Want me to check `serve.list`?
+  Yes please
+  That's the answer: **`serve.list` returns an empty array  `srv-1` is gone.**
+  
+  So the server I started is no longer running. That's why your tab can't reach `http://localhost:8080/hello.txt`  it's connection-refused, not a CORS or binding issue. The earlier `GET` succeeded because the server was alive at that moment; it has since been reaped (workspace-scoped server processes apparently don't outlive their context, or the process was cleaned up after the task finished).
+  
+  **What this means**
+  - Cause 1/2/4 from my earlier list are moot  it's cause 3: the process isn't there anymore.
+  - The round-trip test was still valid  `files.write` ? `serve.start` ? fetch ? content matched  but the server is ephemeral, not a persistent daemon.
+  
+  **Options if you want it reachable from your tab**
+  1. Re-run `serve.start` and fetch from your tab *immediately* while it's alive (approval needed again).
+  2. Check whether the host has a way to keep servers alive across task boundaries (some hosts tie server lifetime to the task/workspace session).
+  3. If it's a remote host, you'd also need `0.0.0.0` binding + the host's real address rather than `localhost`.
+  
+  Want me to restart it so you can try loading the URL right away?
   args: {
     "id": "local-7777",
-    "operation": "exec.run",
+    "operation": "serve.list",
     "args": {
-      "workspaceId": "smoke",
-      "command": "echo",
-      "args": [
-        "hello",
-        "world"
-      ]
-    },
-    "approved": true
+      "workspaceId": "smoke"
+    }
   }
   result: {
     "ok": true,
     "data": {
-      "stdout": "hello world\n",
-      "stderr": "",
-      "exitCode": 0,
-      "signal": null,
-      "durationMs": 98
+      "services": []
     }
   }
-  ==
+  I've restarted the host service. Can you try a new serve, on.another port please?
+  I'll start a new server on a different port  that needs your approval.
   
-  Should there be a guidance somewhere regarding the binary/shell line distinction?
+  **Pending confirmation:**
+  - **Service:** `local-7777`
+  - **Operation:** `serve.start`
+  - **Args:** `workspaceId: "smoke"`, `port: 8090`
+  
+  Approve and I'll start it, verify with a fetch, and report back the URL so you can try loading it from your tab right away.
+  Approved
+  Server is up on the new port. ?
+  
+  **Result**
+  - `serve.start` ? server id `srv-2`, listening on `http://localhost:8090`, root = `smoke`.
+  - `GET http://localhost:8090/hello.txt` ? `200`, body `"hello from serve.start test\n"`  still serving the file from earlier.
+  
+  **Try loading `http://localhost:8090/hello.txt` in your tab now**  it's alive at this moment.
+  
+  Note: given last time, it may get reaped once this task finishes. If your tab still can't reach it while it's confirmed running, that points to the host being a different machine than your browser (the `localhost` mismatch) rather than the process dying. Tell me what you see and I'll check `serve.list` to confirm whether it's still alive.
+  ==
 > context_files: [aiwb-file-0018, aiwb-file-0017, aiwb-file-0016, aiwb-file-0005, aiwb-file-0013, aiwb-file-0028, aiwb-file-0006, aiwb-file-0076, aiwb-file-0077, aiwb-file-0083, aiwb-file-0072, aiwb-file-0019, duckeng-file-0002, aiwb-file-0070, aiwb-file-0022, aiwb-file-0040, aiwb-file-0046, aiwb-file-0020, aiwb-file-0012, aiwb-file-0023, aiwb-file-0050, aiwb-file-0008, aiwb-file-0009, aiwb-file-0010, aiwb-file-0011, aiwb-file-0063, aiwb-file-0085, aiwb-file-0079, aiwb-file-0035]
 > last_build_id: ""
 > last_build_status: success

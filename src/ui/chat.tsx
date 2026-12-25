@@ -4,7 +4,7 @@ import { runTool } from '../ai/tools';
 import { SandboxPreview } from './sandbox-preview';
 import { registry } from '../sandbox/registry';
 import { serviceRegistry } from '../services/registry';
-import { discoverService } from '../services/call';
+import { discoverService, getServiceCallTrace } from '../services/call';
 import type { SandboxManifest } from '../sandbox/manifest';
 import type { ChatMessage, ChatRecord, ChatToolCall } from '../shared/types';
 import type { Service } from '../services/types';
@@ -106,6 +106,9 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
   const [error, setError] = useState<string | null>(null);
   const [corsHint, setCorsHint] = useState<string | null>(null);
   const [hasToken, setHasToken] = useState<Record<string, boolean>>({});
+  const [trace, setTrace] = useState<
+    ReturnType<typeof getServiceCallTrace>
+  >([]);
 
   const refresh = async () => {
     try {
@@ -137,6 +140,7 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
         next[s.id] = present;
       }
       setHasToken(next);
+      setTrace(getServiceCallTrace());
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -256,6 +260,31 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
       </header>
       {error && <div class="services-error">{error}</div>}
       {corsHint && <div class="services-cors-hint">{corsHint}</div>}
+      {trace.length > 0 && (
+        <details class="services-trace">
+          <summary>Recent service calls ({trace.length})</summary>
+          <ul class="services-trace-list">
+            {trace
+              .slice(-20)
+              .reverse()
+              .map((t, i) => (
+                <li key={i} class="services-trace-item">
+                  <div class="services-trace-line">
+                    <span class="services-trace-op">{t.operation}</span>{' '}
+                    <span class="services-trace-status">
+                      {t.httpStatus ?? 'ERR'}
+                    </span>{' '}
+                    <span class="services-trace-ms">{t.durationMs}ms</span>
+                  </div>
+                  <div class="services-trace-url">{t.url}</div>
+                  {t.error && (
+                    <div class="services-trace-error">{t.error}</div>
+                  )}
+                </li>
+              ))}
+          </ul>
+        </details>
+      )}
       <div class="services-hint">
         exec.run / serve.start take <code>command</code> as the executable
         only plus a separate <code>args</code> array (shell:false). Use{' '}
