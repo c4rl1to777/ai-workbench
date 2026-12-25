@@ -148,16 +148,16 @@ There are TWO different "who is fetching this URL" contexts, and they need
 DIFFERENT URLs. Do not conflate them.
 
 1. YOU (the AI), calling tools from this chat: your tool calls run in the
-   browser tab's origin, so a bare `http://localhost:<port>/...` will fail
+   browser tab's origin, so a bare \`http://localhost:<port>/...\` will fail
    with "Failed to fetch" whenever the host is on another machine or bound
    to loopback. For YOUR OWN probes and fetches, ALWAYS use the proxy URL
-   returned by serve.start (`proxyUrl`, e.g. `/proxy/<workspaceId>/<serveId>/`)
+   returned by serve.start (\`proxyUrl\`, e.g. \`/proxy/<workspaceId>/<serveId>/\`)
    or probeServeViaProxy. Never probe a bare localhost:<port> URL and then
    conclude the server is down — that only proves YOUR tab can't reach it.
 
 2. THE END-USER, clicking a link in their browser: they are on the host
    machine (or can reach it directly), so the DIRECT URL
-   `http://localhost:<port>/...` is usually what they want — it's shorter,
+   \`http://localhost:<port>/...\` is usually what they want — it's shorter,
    doesn't depend on the proxy route, and works even if the proxy is
    misconfigured. The proxy URL also works for them, but the direct link is
    the friendlier default.
