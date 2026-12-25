@@ -538,3 +538,77 @@ export async function probeServeUrl(
     };
   }
 }
+
+/**
+ * Probe a serve URL through the host's own /proxy/<workspaceId>/<serveId>/
+ * route. This is the reachability test that works when the host lives on a
+ * different machine than the browser tab: the browser talks to the host's
+ * baseUrl (which it can already reach, since callService works), and the host
+ * forwards to the serve's loopback port on its own machine.
+ *
+ * Requires the service to declare the 'serve.list' capability (or any serve
+ * capability) so we can resolve the serveId from the port, and a token that
+ * has the 'serve' or 'fs:read' scope (the proxy route checks those).
+ */
+export async function probeServeViaProxy(
+  serviceId: string,
+  workspaceId: string,
+  port: number,
+  path = '/',
+): Promise<{
+  ok: boolean;
+  status?: number;
+  error?: string;
+  durationMs: number;
+  url?: string;
+  serveId?: string;
+}> {
+  const started = Date.now();
+  try {
+    const service = await serviceRegistry.get(serviceId);
+    if (!service) {
+      return { ok: false, error: 'service not found: ' + serviceId, durationMs: Date.now() - started };
+    }
+    // Resolve the serveId for this port via serve.list.
+    const listRes = await callService(serviceId, 'serve.list', { workspaceId });
+    if (!listRes.ok) {
+      return {
+        ok: false,
+        error: 'serve.list failed: ' + (listRes.error || 'unknown'),
+        durationMs: Date.now() - started,
+      };
+    }
+    const services = (listRes.data as { services?: Array<{ serveId: string; port: number }> })
+      ?.services ?? [];
+    const match = services.find((s) => Number(s.port) === Number(port));
+    if (!match) {
+      return {
+        ok: false,
+        error: `no serve found on port ${port} in workspace ${workspaceId}`,
+        durationMs: Date.now() - started,
+      };
+    }
+    const base = service.baseUrl.replace(/\/+$/, '');
+    const cleanPath = path.startsWith('/') ? path : '/' + path;
+    const url =
+      `${base}/proxy/${encodeURIComponent(workspaceId)}/` +
+      `${encodeURIComponent(match.serveId)}${cleanPath}`;
+    const token = await resolveToken(service);
+    const headers: Record<string, string> = {};
+    if (token) headers['authorization'] = `Bearer ${token}`;
+    const res = await fetch(url, { method: 'GET', headers });
+    return {
+      ok: res.ok,
+      status: res.status,
+      url,
+      serveId: match.serveId,
+      durationMs: Date.now() - started,
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      error: e instanceof Error ? e.message : String(e),
+      durationMs: Date.now() - started,
+    };
+  }
+}

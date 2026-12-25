@@ -129,10 +129,12 @@ Rules:
   succeeding only proves the server works on the host — it does NOT prove the
   user can reach it. To check reachability from the browser, call
   probeServeUrl({ url: "http://localhost:<port>/..." }). If that fails while
-  serve.list shows the server alive, tell the user the host is on a different
-  machine (or bound to loopback) and they need the host's real address, not
-  localhost. Do NOT claim "the server is up and serving" without a
-  probeServeUrl check.
+  serve.list shows the server alive, the host is on a different machine (or
+  bound to loopback) — do NOT tell the user to use localhost. Instead call
+  probeServeViaProxy({ id, workspaceId, port }) which routes through the
+  host's own /proxy/<workspaceId>/<serveId>/ endpoint and works regardless of
+  where the host lives. Report the proxy URL to the user as the reachable
+  address. Do NOT claim "the server is up and serving" without a probe check.
 - serve.list returns { services: [...] } — an EMPTY array means no servers are
   running. If the user says "I can't see the page", call serve.list FIRST to
   confirm the server is still alive before blaming CORS or binding.

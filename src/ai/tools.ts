@@ -10,6 +10,7 @@ import {
   requiresWorkspace,
   getServiceCallTrace,
   probeServeUrl,
+  probeServeViaProxy,
 } from '../services/call';
 
 export interface ToolHandler {
@@ -729,6 +730,36 @@ const probeServeUrlHandler: ToolHandler = async (args) => {
   }
 };
 
+const probeServeViaProxyHandler: ToolHandler = async (args) => {
+  try {
+    const { id, workspaceId, port, path } = (args ?? {}) as {
+      id?: unknown;
+      workspaceId?: unknown;
+      port?: unknown;
+      path?: unknown;
+    };
+    if (typeof id !== 'string' || id.length === 0) {
+      return { ok: false, error: 'id (service id) is required' };
+    }
+    if (typeof workspaceId !== 'string' || workspaceId.length === 0) {
+      return { ok: false, error: 'workspaceId is required' };
+    }
+    const portNum = typeof port === 'number' ? port : Number(port);
+    if (!Number.isFinite(portNum) || portNum <= 0) {
+      return { ok: false, error: 'port must be a positive number' };
+    }
+    const res = await probeServeViaProxy(
+      id,
+      workspaceId,
+      portNum,
+      typeof path === 'string' && path.length > 0 ? path : '/',
+    );
+    return { ok: true, data: res };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
 const checkServiceHandler: ToolHandler = async (args) => {
   try {
     const { id } = (args ?? {}) as { id?: unknown };
@@ -1225,7 +1256,8 @@ export const TOOLS: ToolDef[] = [
       'actually reachable from the user\'s browser tab (e.g. ' +
       '"http://localhost:8090/hello.txt"). If the host\'s own probe succeeded ' +
       'but this fails, the host is on a different machine or bound to loopback ' +
-      'there — the browser cannot reach it via localhost.',
+      'there — the browser cannot reach it via localhost. In that case use ' +
+      'probeServeViaProxy instead.',
     parameters: {
       type: 'object',
       properties: {
@@ -1237,6 +1269,43 @@ export const TOOLS: ToolDef[] = [
       required: ['url'],
     },
     handler: probeServeUrlHandler,
+  },
+  {
+    name: 'probeServeViaProxy',
+    description:
+      'Probe a serve started on the host THROUGH the host\'s own proxy route ' +
+      '(/proxy/<workspaceId>/<serveId>/). This is the reachability test that ' +
+      'works when the host is on a different machine than the browser tab: the ' +
+      'browser talks to the host\'s baseUrl (which it can already reach, since ' +
+      'callService works) and the host forwards to the serve\'s loopback port ' +
+      'on its own machine. Resolves the serveId from the port via serve.list, ' +
+      'then GETs the proxy URL with the service token attached. Use this when ' +
+      'probeServeUrl("http://localhost:<port>/") fails with "Failed to fetch" ' +
+      'while serve.list shows the server alive. Requires the service to declare ' +
+      'serve.list and a token with the serve or fs:read scope.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: {
+          type: 'string',
+          description: 'Service id (e.g. "local-7777").',
+        },
+        workspaceId: {
+          type: 'string',
+          description: 'Workspace id the serve belongs to (e.g. "smoke").',
+        },
+        port: {
+          type: 'number',
+          description: 'The port the serve is listening on (e.g. 9090).',
+        },
+        path: {
+          type: 'string',
+          description: 'Path to GET on the serve (default "/").',
+        },
+      },
+      required: ['id', 'workspaceId', 'port'],
+    },
+    handler: probeServeViaProxyHandler,
   },
 ];
 
