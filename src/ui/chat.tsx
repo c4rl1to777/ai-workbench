@@ -90,13 +90,19 @@ function RunApprovalCard(props: RunApprovalCardProps) {
   );
 }
 
-export function ChatPanel() {
+interface ChatPanelProps {
+  sidebarOpen?: boolean;
+}
+
+export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
   const [chats, setChats] = useState<ChatRecord[]>([]);
   const [currentChatId, setCurrentChatId] = useState<string | null>(null);
   const [currentChat, setCurrentChat] = useState<ChatRecord | null>(null);
   const [inputText, setInputText] = useState<string>('');
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
+  const [showJump, setShowJump] = useState<boolean>(false);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const messages: ChatMessage[] = currentChat?.messages ?? [];
 
@@ -263,7 +269,26 @@ export function ChatPanel() {
   const scrollToBottom = () => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
+    setShowJump(false);
   };
+
+  const onMessagesScroll = () => {
+    const el = listRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowJump(distance > 120);
+  };
+
+  const autoGrow = () => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(ta.scrollHeight, 220)}px`;
+  };
+
+  useEffect(() => {
+    autoGrow();
+  }, [inputText]);
 
   const appendDeltaToLastAssistant = (delta: string) => {
     setMessages((prev) => {
@@ -430,6 +455,16 @@ export function ChatPanel() {
 
   const clearChat = async () => {
     if (isStreaming || !currentChat) return;
+    if (messages.length === 0) return;
+    if (
+      !confirm(
+        `Clear all ${messages.length} message${
+          messages.length === 1 ? '' : 's'
+        } in this chat? This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
     const cleared: ChatRecord = { ...currentChat, messages: [] };
     setCurrentChat(cleared);
     await persistChat(cleared);
@@ -437,23 +472,45 @@ export function ChatPanel() {
 
   return (
     <div class="chat-shell">
-      <ChatsSidebar
-        chats={chats}
-        currentId={currentChatId}
-        busy={isStreaming}
-        onSwitch={(id) => void handleSwitch(id)}
-        onNew={() => void handleNew()}
-        onDelete={(id) => void handleDelete(id)}
-        onRename={(id, title) => void handleRename(id, title)}
-      />
+      {sidebarOpen && (
+        <ChatsSidebar
+          chats={chats}
+          currentId={currentChatId}
+          busy={isStreaming}
+          onSwitch={(id) => void handleSwitch(id)}
+          onNew={() => void handleNew()}
+          onDelete={(id) => void handleDelete(id)}
+          onRename={(id, title) => void handleRename(id, title)}
+        />
+      )}
       <div class="chat-main">
     <div class="chat-panel">
       <div class="chat-toolbar">
-        <button type="button" onClick={() => void clearChat()} disabled={isStreaming}>
-          Clear
-        </button>
+        <span class="chat-toolbar-title">
+          {currentChat?.title || 'New chat'}
+        </span>
+        <details class="chat-overflow">
+          <summary aria-label="Chat actions" title="Chat actions">
+            ⋯
+          </summary>
+          <div class="chat-overflow-menu">
+            <button
+              type="button"
+              class="chat-overflow-danger"
+              onClick={() => void clearChat()}
+              disabled={isStreaming || messages.length === 0}
+            >
+              Clear chat
+            </button>
+          </div>
+        </details>
       </div>
-      <div class="chat-messages" ref={listRef}>
+      <div class="chat-messages-wrap">
+      <div
+        class="chat-messages"
+        ref={listRef}
+        onScroll={onMessagesScroll}
+      >
         {messages.map((m, idx) => (
           <div key={idx} class={`chat-msg chat-msg-${m.role}`}>
             <div class="chat-bubble">{m.content}</div>
@@ -545,16 +602,34 @@ export function ChatPanel() {
         ))}
         {isStreaming && <div class="chat-loading">…</div>}
       </div>
+      {showJump && (
+        <button
+          type="button"
+          class="chat-jump"
+          onClick={scrollToBottom}
+          aria-label="Scroll to bottom"
+        >
+          ↓ Latest
+        </button>
+      )}
+      </div>
       <div class="chat-input">
         <textarea
+          ref={textareaRef}
           value={inputText}
           onInput={(e) => setInputText((e.target as HTMLTextAreaElement).value)}
           onKeyDown={onKeyDown}
-          placeholder="Message…"
-          rows={2}
+          placeholder="Message… (Enter to send, Shift+Enter for newline)"
+          rows={1}
+          disabled={isStreaming}
         />
-        <button type="button" onClick={() => void send()} disabled={isStreaming}>
-          Send
+        <button
+          type="button"
+          class="chat-send"
+          onClick={() => void send()}
+          disabled={isStreaming || inputText.trim().length === 0}
+        >
+          {isStreaming ? '…' : 'Send'}
         </button>
       </div>
     </div>

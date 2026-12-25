@@ -58,7 +58,11 @@ function progressFor(task: TaskRecord): number {
   }
 }
 
-export function TaskManager() {
+interface TaskManagerProps {
+  onClose?: () => void;
+}
+
+export function TaskManager({ onClose }: TaskManagerProps = {}) {
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [now, setNow] = useState<number>(() => Date.now());
   const [error, setError] = useState<string | null>(null);
@@ -160,17 +164,37 @@ export function TaskManager() {
       <div class="task-manager-header">
         <h2>Tasks</h2>
         <div class="task-manager-toolbar">
-          <button
-            type="button"
-            class="btn-clear"
-            disabled={terminalCount === 0}
-            onClick={() => void handleClear()}
-          >
-            {terminalCount > 0 ? `Clear (${terminalCount})` : 'Clear'}
-          </button>
           <button type="button" onClick={() => void refresh()}>
             Refresh
           </button>
+          <details class="task-overflow">
+            <summary aria-label="Task actions" title="Task actions">
+              ⋯
+            </summary>
+            <div class="task-overflow-menu">
+              <button
+                type="button"
+                class="btn-clear"
+                disabled={terminalCount === 0}
+                onClick={() => void handleClear()}
+              >
+                {terminalCount > 0
+                  ? `Clear finished (${terminalCount})`
+                  : 'Clear finished'}
+              </button>
+            </div>
+          </details>
+          {onClose && (
+            <button
+              type="button"
+              class="task-manager-close"
+              onClick={onClose}
+              aria-label="Hide tasks"
+              title="Hide tasks"
+            >
+              ×
+            </button>
+          )}
         </div>
       </div>
       {error && <div class="task-manager-error">Error: {error}</div>}

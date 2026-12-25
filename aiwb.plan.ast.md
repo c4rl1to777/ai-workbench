@@ -119,34 +119,38 @@
 
 ### GLOBAL {state-global-0001}
 > current_phase: aiwb-phase-0007
-> ai_focus: "Service registry round 1: Service type + IDB services store + CRUD"
-> iteration_goal: "Add a Service registry: Service type in types.ts, services store in IDB (schema v4), src/services/registry.ts with register/list/get/update/remove. No HTTP yet — data layer only."
+> ai_focus: UI fix
+> iteration_goal: Refactor the UI layout
 > iteration_instructions: |
-  ROUND 1 of Service integration. Data layer only, no fetch/callService yet.
+  Refactor the layout and UX of the `hauki` web UI (currently at localhost:5173) so the active chat is the clear primary focus and never gets squeezed into a narrow column.
   
-    src/services/types.ts (new):
-      Service interface — id, name, description, kind ('host'|'peer'|'external-api'),
-      baseUrl, owner ('self'|'peer'|'third-party'), capabilities string[],
-      protocolVersion?, addedAt, lastSeenAt?, status ('reachable'|'unreachable'|'unchecked'),
-      tokenRef string (index into settings store)
+  Current layout (from left to right):
+  1. Chat list sidebar (+ New chat, "New chat / just now")
+  2. Active chat pane (currently too narrow, with a "Clear" button at top and cramped "Message ..." + "Send" at bottom)
+  3. Tasks pane ("Tasks", "Clear", "Refresh", "No tasks yet.") — currently taking too much horizontal space
+  Top bar: "hauki" on the left; "Files", "Sandboxes", "Browser", "Settings" on the right.
+  Bottom bar: "status: ping ok @ <timestamp>".
   
-    src/shared/idb.ts:
-      bump DB_VERSION to v4; add 'services' store keyed by id.
-      Migration: upgrade(db, oldVersion) — if oldVersion < 4, create 'services' store.
+  Requested changes:
+  1. Proportions & Grid:
+     - Make the active chat column `flex: 1` / `minmax(460px, 1fr)` as the dominant center workspace.
+     - Make the chat sidebar collapsible (default ~240px when open, toggleable via a compact icon button).
+     - Make the Tasks panel a collapsible right drawer/pane (default ~340px or auto-collapsed when there are 0 tasks, with a badge count when tasks exist).
+  2. Resizability & Persistence:
+     - Add draggable column resizers between panes and persist widths + collapsed states in `localStorage`.
+     - Add responsive breakpoints so narrower viewports switch to drawers/tabs instead of squishing the chat.
+  3. Chat Composer & Message Stream:
+     - Full-width auto-expanding textarea with `Enter` to send, `Shift+Enter` for newline, and clear disabled/streaming states.
+     - Add sensible max line-length / reading measure for messages and code blocks, plus a "scroll to bottom" button when scrolled up.
+  4. Action Safety & Chrome:
+     - Guard or move `Clear` actions (e.g., confirmation or subtle overflow menu) to prevent accidental wipes.
+     - Keep the top nav buttons and footer status compact without changing existing backend/API contracts.
   
-    src/services/registry.ts (new):
-      register(service: Service): Promise<void>
-      list(): Promise<Service[]>
-      get(id): Promise<Service | null>
-      update(id, patch): Promise<Service>
-      remove(id): Promise<void>
-  
-    src/shared/types.ts: re-export Service type.
-  
-    No HTTP. No tools yet. No UI yet. Data layer only.
-  
-    Constraint: don't touch executor.ts, sw.js, chat.tsx, tools.ts, bridge.ts, seeds.
-> context_files: [aiwb-file-0018, aiwb-file-0017, aiwb-file-0016, aiwb-file-0005, aiwb-file-0013, aiwb-file-0028]
+  Deliverables:
+  - Identify the layout/CSS/component files responsible for the 3-pane shell.
+  - Implement the refactor cleanly (preserving existing functionality for Files, Sandboxes, Browser, Settings, Tasks, and ping status).
+  - Briefly note any edge cases (narrow windows, long task titles, streaming responses).
+> context_files: [aiwb-file-0004, aiwb-file-0072, aiwb-file-0019, duckeng-file-0002, aiwb-file-0070, aiwb-file-0022, aiwb-file-0040, aiwb-file-0046, aiwb-file-0020, aiwb-file-0007, aiwb-file-0071, aiwb-file-0006, aiwb-file-0035, aiwb-file-0005, aiwb-file-0008, aiwb-file-0050, aiwb-file-0009]
 > last_build_id: ""
 > last_build_status: success
 
