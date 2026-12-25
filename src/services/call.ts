@@ -129,6 +129,56 @@ export function listOperations(): string[] {
   return Object.keys(OPERATION_MAP);
 }
 
+/**
+ * Short scope names a host may advertise in its discovery document, mapped to
+ * the dotted operation names this client understands. Hosts are allowed to
+ * advertise either form; normalizeCapabilities() expands the short form.
+ */
+export const SCOPE_TO_OPERATIONS: Record<string, string[]> = {
+  exec: ['exec.run'],
+  'fs:read': ['files.read'],
+  'fs:write': ['files.write', 'files.delete', 'files.mkdir'],
+  'fs:list': ['files.list'],
+  serve: ['serve.start', 'serve.list', 'serve.stop', 'serve.stopAll'],
+  peers: [
+    'peers.list',
+    'peers.invite',
+    'peers.accept',
+    'peers.reject',
+    'peers.revoke',
+  ],
+};
+
+export function isKnownOperation(op: string): boolean {
+  return Object.prototype.hasOwnProperty.call(OPERATION_MAP, op);
+}
+
+/**
+ * Expand short scope names (e.g. "exec", "fs:read") to the dotted operation
+ * names this client uses. Already-dotted names are passed through unchanged.
+ * Unknown names are passed through as-is so the UI can still show what the
+ * host advertised. Duplicates are removed, order is preserved.
+ */
+export function normalizeCapabilities(raw: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (name: string) => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    out.push(name);
+  };
+  for (const entry of raw) {
+    if (typeof entry !== 'string' || entry.length === 0) continue;
+    const expanded = SCOPE_TO_OPERATIONS[entry];
+    if (expanded) {
+      for (const op of expanded) push(op);
+    } else {
+      push(entry);
+    }
+  }
+  return out;
+}
+
 export interface DiscoverResult {
   ok: boolean;
   data?: {
@@ -138,6 +188,7 @@ export interface DiscoverResult {
     name?: string;
     owner?: unknown;
     capabilities?: string[];
+    rawCapabilities?: string[];
   };
   error?: string;
   corsError?: boolean;
@@ -186,9 +237,10 @@ export async function discoverService(baseUrl: string): Promise<DiscoverResult> 
       };
     }
     const doc = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>;
-    const capabilities = Array.isArray(doc.capabilities)
+    const rawCapabilities = Array.isArray(doc.capabilities)
       ? doc.capabilities.filter((c): c is string => typeof c === 'string')
       : [];
+    const capabilities = normalizeCapabilities(rawCapabilities);
     return {
       ok: true,
       data: {
@@ -199,6 +251,7 @@ export async function discoverService(baseUrl: string): Promise<DiscoverResult> 
         name: typeof doc.name === 'string' ? doc.name : undefined,
         owner: doc.owner,
         capabilities,
+        rawCapabilities,
       },
     };
   } catch (e) {

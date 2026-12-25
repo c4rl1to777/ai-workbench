@@ -101,6 +101,7 @@ interface ServicesDrawerProps {
 function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
   const [services, setServices] = useState<Service[]>([]);
   const [tokens, setTokens] = useState<Record<string, string>>({});
+  const [rawCaps, setRawCaps] = useState<Record<string, string[]>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [corsHint, setCorsHint] = useState<string | null>(null);
@@ -169,12 +170,14 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
         return;
       }
       const caps = res.data?.capabilities ?? [];
+      const rawCaps = res.data?.rawCapabilities ?? caps;
       await serviceRegistry.update(id, {
         capabilities: caps,
         protocolVersion: res.data?.protocolVersion ?? service.protocolVersion,
         status: 'reachable',
         lastSeenAt: Date.now(),
       });
+      setRawCaps((m) => ({ ...m, [id]: rawCaps }));
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -245,6 +248,13 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
                   : 'never seen'}
               </span>
             </div>
+            {rawCaps[s.id] &&
+              rawCaps[s.id].join(',') !== s.capabilities.join(',') && (
+                <div class="services-item-meta services-normalized-hint">
+                  host advertised: {rawCaps[s.id].join(', ')} → normalized to{' '}
+                  {s.capabilities.join(', ')}
+                </div>
+              )}
             <div class="services-item-actions">
               <button
                 type="button"

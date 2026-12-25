@@ -106,6 +106,15 @@ Rules:
   inside the worker via ctx.service.call(operation, args). The service must
   still declare the operation in its capabilities.
 
+Capability names:
+- Hosts may advertise short scope names ("exec", "fs:read", "fs:write",
+  "fs:list", "serve", "peers") in their discovery document. discoverService
+  normalizes these to dotted operation names (exec.run, files.read,
+  files.write/files.delete/files.mkdir, files.list, serve.*, peers.*) before
+  storing them on the service record. The raw list the host advertised is
+  returned as rawCapabilities.
+- Never hand-edit a service's capabilities. Re-run discoverService instead.
+
 ## Sandbox reuse policy
 Prefer reusing an existing sandbox over creating a new one.
 - Before calling createSandbox, scan "Available sandboxes" above.

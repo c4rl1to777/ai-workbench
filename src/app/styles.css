@@ -1512,6 +1512,15 @@ body.resizing * {
   justify-content: flex-end;
 }
 
+.services-normalized-hint {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  color: var(--text-dim);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
 .services-remove {
   border-color: var(--red);
   color: var(--red);

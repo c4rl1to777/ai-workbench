@@ -667,6 +667,7 @@ const discoverServiceHandler: ToolHandler = async (args) => {
       return { ok: false, error: res.error, data: { corsError: res.corsError === true } };
     }
     const caps = res.data?.capabilities ?? [];
+    const rawCaps = res.data?.rawCapabilities ?? caps;
     if (serviceId) {
       const service = await serviceRegistry.get(serviceId);
       if (service) {
@@ -678,7 +679,10 @@ const discoverServiceHandler: ToolHandler = async (args) => {
         });
       }
     }
-    return { ok: true, data: { ...res.data, capabilities: caps } };
+    return {
+      ok: true,
+      data: { ...res.data, capabilities: caps, rawCapabilities: rawCaps },
+    };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
@@ -1107,11 +1111,15 @@ export const TOOLS: ToolDef[] = [
     name: 'discoverService',
     description:
       'GET <baseUrl>/.well-known/workbench-host and return the discovery ' +
-      'document (version, protocolVersion, id, name, owner, capabilities). ' +
-      'Pass id (a registered service) or baseUrl. When id is given, the ' +
-      'service record is updated with the discovered capabilities, ' +
-      'protocolVersion, status "reachable" and lastSeenAt. Use this to ' +
-      'bootstrap a newly added service before calling its operations.',
+      'document (version, protocolVersion, id, name, owner, capabilities, ' +
+      'rawCapabilities). Pass id (a registered service) or baseUrl. When id ' +
+      'is given, the service record is updated with the discovered ' +
+      'capabilities, protocolVersion, status "reachable" and lastSeenAt. ' +
+      'Capabilities are normalized: hosts may advertise short scope names ' +
+      '("exec", "fs:read", "fs:write", "fs:list", "serve", "peers") which are ' +
+      'expanded to dotted operation names (exec.run, files.read, ...). The ' +
+      'raw list the host advertised is returned as rawCapabilities. Use this ' +
+      'to bootstrap a newly added service before calling its operations.',
     parameters: {
       type: 'object',
       properties: {
