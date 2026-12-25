@@ -20,7 +20,7 @@
     4. Build a DeepSeek brief (system prompt + scope files + iteration goal).
     5. Parse response for fenced blocks: patch: / file: / ast-md: / instruction:.
     6. Dry-run → human review → apply.
-    7. `ast-md` blocks UPDATE or INSERT nodes back into this file.
+    7. `ast-md` blocks UPDATE or INSERT nodes back into this file. Next free id: aiwb-file-0078
     8. Update last_build_id / last_build_status in state-global-0001.
   Round-trip check: `hauki round-trip aiwb.plan.ast.md` must be a no-op.
 
@@ -119,38 +119,10 @@
 
 ### GLOBAL {state-global-0001}
 > current_phase: aiwb-phase-0007
-> ai_focus: UI fix
-> iteration_goal: Refactor the UI layout
-> iteration_instructions: |
-  Refactor the layout and UX of the `hauki` web UI (currently at localhost:5173) so the active chat is the clear primary focus and never gets squeezed into a narrow column.
-  
-  Current layout (from left to right):
-  1. Chat list sidebar (+ New chat, "New chat / just now")
-  2. Active chat pane (currently too narrow, with a "Clear" button at top and cramped "Message ..." + "Send" at bottom)
-  3. Tasks pane ("Tasks", "Clear", "Refresh", "No tasks yet.") — currently taking too much horizontal space
-  Top bar: "hauki" on the left; "Files", "Sandboxes", "Browser", "Settings" on the right.
-  Bottom bar: "status: ping ok @ <timestamp>".
-  
-  Requested changes:
-  1. Proportions & Grid:
-     - Make the active chat column `flex: 1` / `minmax(460px, 1fr)` as the dominant center workspace.
-     - Make the chat sidebar collapsible (default ~240px when open, toggleable via a compact icon button).
-     - Make the Tasks panel a collapsible right drawer/pane (default ~340px or auto-collapsed when there are 0 tasks, with a badge count when tasks exist).
-  2. Resizability & Persistence:
-     - Add draggable column resizers between panes and persist widths + collapsed states in `localStorage`.
-     - Add responsive breakpoints so narrower viewports switch to drawers/tabs instead of squishing the chat.
-  3. Chat Composer & Message Stream:
-     - Full-width auto-expanding textarea with `Enter` to send, `Shift+Enter` for newline, and clear disabled/streaming states.
-     - Add sensible max line-length / reading measure for messages and code blocks, plus a "scroll to bottom" button when scrolled up.
-  4. Action Safety & Chrome:
-     - Guard or move `Clear` actions (e.g., confirmation or subtle overflow menu) to prevent accidental wipes.
-     - Keep the top nav buttons and footer status compact without changing existing backend/API contracts.
-  
-  Deliverables:
-  - Identify the layout/CSS/component files responsible for the 3-pane shell.
-  - Implement the refactor cleanly (preserving existing functionality for Files, Sandboxes, Browser, Settings, Tasks, and ping status).
-  - Briefly note any edge cases (narrow windows, long task titles, streaming responses).
-> context_files: [aiwb-file-0004, aiwb-file-0072, aiwb-file-0019, duckeng-file-0002, aiwb-file-0070, aiwb-file-0022, aiwb-file-0040, aiwb-file-0046, aiwb-file-0020, aiwb-file-0007, aiwb-file-0071, aiwb-file-0006, aiwb-file-0035, aiwb-file-0005, aiwb-file-0008, aiwb-file-0050, aiwb-file-0009]
+> ai_focus: "Service registry round 5: Playwright E2E — full vertical slice"
+> iteration_goal: "Add a Service registry:"
+> iteration_instructions: "ROUND 5 of Service integration. (1) Services drawer UI — list services from serviceRegistry, show status/lastSeenAt, buttons for checkService, remove, and a token input wired to serviceRegistry.setToken; (2) expose ctx.service.call in the sandbox worker runtime, enforcing net:service:<id> permission and delegating to services/call.ts; (3) tests for callService capability gating (undeclared operation rejected before fetch, risky op requires approved:true, missing token rejected) and for isServicePermission/servicePermissionId."
+> context_files: [aiwb-file-0018, aiwb-file-0017, aiwb-file-0016, aiwb-file-0005, aiwb-file-0013, aiwb-file-0028, aiwb-file-0006, aiwb-file-0076, aiwb-file-0077, aiwb-file-0083, aiwb-file-0072, aiwb-file-0019, duckeng-file-0002, aiwb-file-0070, aiwb-file-0022, aiwb-file-0040, aiwb-file-0046, aiwb-file-0020, aiwb-file-0012, aiwb-file-0023, aiwb-file-0050, aiwb-file-0008, aiwb-file-0009, aiwb-file-0010, aiwb-file-0011, aiwb-file-0063]
 > last_build_id: ""
 > last_build_status: success
 
@@ -1015,6 +987,64 @@
 > status: active
 > description: Sidebar listing chats with switch/new/rename/delete
 
+### aiwb-file-0076 {aiwb-file-0076}
+> type: file
+> path: src/services/types.ts
+> role: target
+> include: full
+> status: active
+> description: Service registry data types (Service, ServiceKind, ServiceOwner, ServiceStatus)
+
+### aiwb-file-0077 {aiwb-file-0077}
+> type: file
+> path: src/services/registry.ts
+> role: target
+> include: full
+> status: active
+> description: Service registry CRUD over IDB services store (register/list/get/update/remove)
+
+### aiwb-file-0079 {aiwb-file-0079}
+> type: file
+> path: src/services/discover.ts
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0080 {aiwb-file-0080}
+> type: file
+> path: src/services/http.ts
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0081 {aiwb-file-0081}
+> type: file
+> path: scripts/mock-host.mjs
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0082 {aiwb-file-0082}
+> type: file
+> path: scripts/test-services.mjs
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0083 {aiwb-file-0083}
+> type: file
+> path: src/services/call.ts
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0084 {aiwb-file-0084}
+> type: file
+> path: src/services/call.test.ts
+> role: target
+> include: full
+> status: active
+
 ## SPEC {auto-spec-0001}
 
 ### PROJECT_RULES {aiwb-spec-0001}
@@ -1043,6 +1073,7 @@
     tests/e2e/.
   - Each new file gets an INSERT file node in the same round it is
     created. Patches to unregistered files are refused by the harness.
+  - Next free id: aiwb-file-0078
   
   ## Error handling
   - Errors crossing a Comlink boundary are wrapped in a typed Result

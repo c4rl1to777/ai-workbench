@@ -1,6 +1,7 @@
 import { chat, type ChatMessage } from './deepseek';
 import { runTool, toOpenAITools } from './tools';
 import { registry } from '../sandbox/registry';
+import { serviceRegistry } from '../services/registry';
 
 export interface BridgeHistoryEntry {
   role: 'user' | 'assistant';
@@ -63,6 +64,40 @@ have been authored yet — you'll be creating the first ones. If a sandbox
 is registered during this chat, it will appear in subsequent tool results;
 you don't need to re-scan.
 
+## Services (host protocol)
+Services are registered HTTP endpoints that expose host operations. They are
+separate from sandboxes: a sandbox runs JS in a worker, a service is a remote
+(or local) HTTP server you talk to via fetch.
+
+Operations (the capability names a service may declare):
+  workspaces.list, workspaces.get, exec.run,
+  files.list, files.read, files.write,
+  serve.start, serve.stop, audit.list
+
+Tools:
+- listServices() → registered services with id, baseUrl, capabilities, status
+- installService({ id, name, baseUrl, kind, owner, capabilities, tokenRef })
+  → register a new endpoint. Fails if the id already exists.
+- callService({ id, operation, args }) → invoke an operation. The service
+  must declare the operation in its capabilities, otherwise the call is
+  rejected before any network request.
+- checkService({ id }) → GET <baseUrl>/health, updates status + lastSeenAt.
+
+Rules:
+- Never invent a service id — call listServices first.
+- Never call an operation the service does not declare in capabilities.
+- If a call fails with "service not found", listServices to see what exists.
+- If a call fails with "does not declare capability", either pick a different
+  service or ask the user to install one with the right capabilities.
+- Services are user-configured endpoints. Do not install a service without
+  the user asking for it.
+- Risky operations (exec.run, files.write, serve.start, serve.stop) return
+  { requiresConfirmation: true } on the first call. STOP and wait for the
+  user's next message; do NOT retry the same call in the same turn.
+- A sandbox may declare "net:service:<id>" to call a specific service from
+  inside the worker via ctx.service.call(operation, args). The service must
+  still declare the operation in its capabilities.
+
 ## Sandbox reuse policy
 Prefer reusing an existing sandbox over creating a new one.
 - Before calling createSandbox, scan "Available sandboxes" above.
@@ -90,6 +125,10 @@ B. Task execution. enqueueTask may return similar when the sandbox uses
    a permission that requires user approval (opfs:write, net:fetch, etc.)
    — the user is confirming the specific operation.
    Wait for "approved" / "denied".
+
+C. Service operation. callService may return similar when the operation is
+   risky (exec.run, files.write, serve.start, serve.stop) — the user is
+   confirming the specific remote call. Wait for "approved" / "denied".
 
 ## On duplicate_suspect
 createSandbox may return:
@@ -207,6 +246,29 @@ async function buildSandboxSection(): Promise<string> {
   }
 }
 
+async function buildServicesSection(): Promise<string> {
+  try {
+    const services = await serviceRegistry.list();
+    if (!services || services.length === 0) return '';
+    const lines: string[] = ['## Services', ''];
+    lines.push(
+      'Registered host-protocol endpoints. Use listServices to refresh, ' +
+        'callService(id, operation, args) to invoke an operation, and ' +
+        'checkService(id) to probe reachability.',
+    );
+    lines.push('');
+    for (const s of services) {
+      const caps = Array.isArray(s.capabilities) ? s.capabilities.join(', ') : '';
+      lines.push(`- ${s.id} [${s.kind}/${s.owner}] ${s.baseUrl} (${s.status})`);
+      lines.push(`      ${s.description}`);
+      if (caps) lines.push(`      capabilities: ${caps}`);
+    }
+    return lines.join('\n');
+  } catch {
+    return '';
+  }
+}
+
 export async function runBridge(
   userPrompt: string,
   opts: BridgeOptions = {},
@@ -214,8 +276,10 @@ export async function runBridge(
   const maxIterations = opts.maxIterations ?? 8;
   const baseSystem = opts.systemPrompt ?? DEFAULT_SYSTEM;
   const sandboxSection = await buildSandboxSection();
-  const systemContent = sandboxSection
-    ? `${baseSystem}\n\n${sandboxSection}`
+  const servicesSection = await buildServicesSection();
+  const extraSections = [sandboxSection, servicesSection].filter(Boolean).join('\n\n');
+  const systemContent = extraSections
+    ? `${baseSystem}\n\n${extraSections}`
     : baseSystem;
   const messages: ChatMessage[] = [
     { role: 'system', content: systemContent },

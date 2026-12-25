@@ -2,6 +2,8 @@ import type OpenAI from 'openai';
 import { SandboxManifestSchema } from '../sandbox/manifest';
 import { registry } from '../sandbox/registry';
 import { queue } from '../sandbox/queue';
+import { serviceRegistry } from '../services/registry';
+import { callService as callServiceOp, listOperations } from '../services/call';
 
 export interface ToolHandler {
   (args: Record<string, unknown>): Promise<{ ok: boolean; data?: unknown; error?: string }>;
@@ -203,6 +205,17 @@ function isRiskyPermission(perm: string): boolean {
   const parts = perm.split(':');
   const base = parts.length >= 2 ? `${parts[0]}:${parts[1]}` : perm;
   return RISKY_PERMISSIONS.has(base);
+}
+
+const RISKY_SERVICE_OPERATIONS = new Set<string>([
+  'exec.run',
+  'files.write',
+  'serve.start',
+  'serve.stop',
+]);
+
+function isRiskyServiceOperation(op: string): boolean {
+  return RISKY_SERVICE_OPERATIONS.has(op);
 }
 
 const enqueueTaskHandler: ToolHandler = async (args) => {
@@ -502,6 +515,170 @@ const createSandboxHandler: ToolHandler = async (args) => {
   };
 };
 
+const listServicesHandler: ToolHandler = async () => {
+  try {
+    const services = await serviceRegistry.list();
+    return {
+      ok: true,
+      data: services.map((s) => ({
+        id: s.id,
+        name: s.name,
+        description: s.description,
+        kind: s.kind,
+        baseUrl: s.baseUrl,
+        owner: s.owner,
+        capabilities: s.capabilities,
+        status: s.status,
+        lastSeenAt: s.lastSeenAt,
+      })),
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const installServiceHandler: ToolHandler = async (args) => {
+  try {
+    const { id, name, description, kind, baseUrl, owner, capabilities, protocolVersion, tokenRef } =
+      (args ?? {}) as Record<string, unknown>;
+    if (typeof id !== 'string' || id.length === 0) {
+      return { ok: false, error: 'id is required and must be a non-empty string' };
+    }
+    if (typeof name !== 'string' || name.length === 0) {
+      return { ok: false, error: 'name is required and must be a non-empty string' };
+    }
+    if (typeof baseUrl !== 'string' || baseUrl.length === 0) {
+      return { ok: false, error: 'baseUrl is required and must be a non-empty string' };
+    }
+    const existing = await serviceRegistry.get(id);
+    if (existing) {
+      return {
+        ok: false,
+        error: 'service already registered: ' + id,
+        data: { id: existing.id, name: existing.name },
+      };
+    }
+    const service = {
+      id,
+      name,
+      description: typeof description === 'string' ? description : '',
+      kind: (typeof kind === 'string' ? kind : 'host') as any,
+      baseUrl,
+      owner: (typeof owner === 'string' ? owner : 'self') as any,
+      capabilities: Array.isArray(capabilities)
+        ? capabilities.filter((c): c is string => typeof c === 'string')
+        : [],
+      protocolVersion: typeof protocolVersion === 'string' ? protocolVersion : undefined,
+      addedAt: Date.now(),
+      status: 'unchecked' as const,
+      tokenRef: typeof tokenRef === 'string' ? tokenRef : '',
+    };
+    await serviceRegistry.register(service);
+    return { ok: true, data: service };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const callServiceHandler: ToolHandler = async (args) => {
+  try {
+    const { id, operation, args: opArgs, approved } = (args ?? {}) as {
+      id?: unknown;
+      operation?: unknown;
+      args?: unknown;
+      approved?: unknown;
+    };
+    if (typeof id !== 'string' || id.length === 0) {
+      return { ok: false, error: 'id is required and must be a non-empty string' };
+    }
+    if (typeof operation !== 'string' || operation.length === 0) {
+      return { ok: false, error: 'operation is required and must be a non-empty string' };
+    }
+    const payload =
+      opArgs && typeof opArgs === 'object' && !Array.isArray(opArgs)
+        ? (opArgs as Record<string, unknown>)
+        : {};
+
+    const service = await serviceRegistry.get(id);
+    if (!service) {
+      return { ok: false, error: 'service not found: ' + id };
+    }
+    if (!service.capabilities.includes(operation)) {
+      return {
+        ok: false,
+        error: `service '${id}' does not declare capability '${operation}'`,
+      };
+    }
+
+    const risky = service.capabilities.filter((c) => isRiskyServiceOperation(c));
+    if (risky.length > 0 && approved !== true) {
+      return {
+        ok: true,
+        data: {
+          requiresConfirmation: true,
+          action: 'callService',
+          id,
+          operation,
+          args: payload,
+          capabilities: service.capabilities,
+          riskyCapabilities: risky,
+        },
+      };
+    }
+
+    return await callServiceOp(id, operation, payload);
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const checkServiceHandler: ToolHandler = async (args) => {
+  try {
+    const { id } = (args ?? {}) as { id?: unknown };
+    if (typeof id !== 'string' || id.length === 0) {
+      return { ok: false, error: 'id is required and must be a non-empty string' };
+    }
+    const service = await serviceRegistry.get(id);
+    if (!service) {
+      return { ok: false, error: 'service not found: ' + id };
+    }
+    const base = service.baseUrl.replace(/\/+$/, '');
+    const started = Date.now();
+    try {
+      const res = await fetch(base + '/health', { method: 'GET' });
+      const latencyMs = Date.now() - started;
+      const reachable = res.ok;
+      await serviceRegistry.update(id, {
+        status: reachable ? 'reachable' : 'unreachable',
+        lastSeenAt: reachable ? Date.now() : service.lastSeenAt,
+      });
+      return {
+        ok: true,
+        data: {
+          id,
+          reachable,
+          httpStatus: res.status,
+          latencyMs,
+          status: reachable ? 'reachable' : 'unreachable',
+        },
+      };
+    } catch (e) {
+      await serviceRegistry.update(id, { status: 'unreachable' });
+      return {
+        ok: true,
+        data: {
+          id,
+          reachable: false,
+          error: e instanceof Error ? e.message : String(e),
+          status: 'unreachable',
+        },
+      };
+    }
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
 export const TOOLS: ToolDef[] = [
   {
     name: 'listSandboxes',
@@ -581,6 +758,9 @@ export const TOOLS: ToolDef[] = [
                   'net:transcribe',
                   'ai:complete',
                 ],
+                description:
+                  'Base capabilities from the enum, or scoped forms like ' +
+                  '"opfs:write:local/uploads" or "net:service:<service-id>".',
               },
               minItems: 1,
             },
@@ -775,6 +955,112 @@ export const TOOLS: ToolDef[] = [
       '{ id, sandboxId, prompt, progress, updatedAt }.',
     parameters: { type: 'object', properties: {}, required: [] },
     handler: getRunningTasksHandler,
+  },
+  {
+    name: 'listServices',
+    description:
+      'List all registered services (host protocol endpoints). Returns an array ' +
+      'of { id, name, description, kind, baseUrl, owner, capabilities, status, ' +
+      'lastSeenAt }. Use the returned id with callService or checkService.',
+    parameters: { type: 'object', properties: {}, required: [] },
+    handler: listServicesHandler,
+  },
+  {
+    name: 'installService',
+    description:
+      'Register a new service endpoint. Requires id, name, baseUrl. Optional: ' +
+      'description, kind ("host"|"peer"|"external-api"), owner ' +
+      '("self"|"peer"|"third-party"), capabilities (array of operation names ' +
+      'like "workspaces.list", "exec.run", "files.read", "serve.start", ' +
+      '"audit.list"), protocolVersion, tokenRef. Fails if a service with the ' +
+      'same id already exists.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Unique service id (slug).' },
+        name: { type: 'string', description: 'Human display name.' },
+        description: { type: 'string', description: 'One-sentence purpose.' },
+        kind: {
+          type: 'string',
+          enum: ['host', 'peer', 'external-api'],
+          description: 'Service kind. Default "host".',
+        },
+        baseUrl: {
+          type: 'string',
+          description: 'Base URL of the service, e.g. "http://localhost:8787".',
+        },
+        owner: {
+          type: 'string',
+          enum: ['self', 'peer', 'third-party'],
+          description: 'Who owns the service. Default "self".',
+        },
+        capabilities: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Operation names this service supports, e.g. ["workspaces.list", ' +
+            '"exec.run", "files.read"].',
+        },
+        protocolVersion: { type: 'string' },
+        tokenRef: {
+          type: 'string',
+          description: 'Reference to a stored auth token (optional).',
+        },
+      },
+      required: ['id', 'name', 'baseUrl'],
+    },
+    handler: installServiceHandler,
+  },
+  {
+    name: 'callService',
+    description:
+      'Call an operation on a registered service. Requires id (service id) and ' +
+      'operation (one of: ' +
+      listOperations().join(', ') +
+      '). Optional args object is passed as the request body (POST) or query ' +
+      'params (GET). The service must declare the operation in its ' +
+      'capabilities. Risky operations (exec.run, files.write, serve.start, ' +
+      'serve.stop) require approved: true — otherwise returns ' +
+      '{ requiresConfirmation: true, ... } WITHOUT making a network request. ' +
+      'Returns { ok, data, error }.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Service id.' },
+        operation: {
+          type: 'string',
+          description: 'Operation name, e.g. "workspaces.list" or "exec.run".',
+        },
+        args: {
+          type: 'object',
+          description: 'Operation arguments (JSON object). Defaults to {}.',
+        },
+        approved: {
+          type: 'boolean',
+          description:
+            'Set true to confirm calling a risky operation (exec.run, ' +
+            'files.write, serve.start, serve.stop). Omit or false to receive ' +
+            'a requiresConfirmation response instead.',
+        },
+      },
+      required: ['id', 'operation'],
+    },
+    handler: callServiceHandler,
+  },
+  {
+    name: 'checkService',
+    description:
+      'Probe a service for reachability by GETting <baseUrl>/health. Updates ' +
+      'the service status to "reachable" or "unreachable" and lastSeenAt. ' +
+      'Returns { id, reachable, httpStatus, latencyMs, status }.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Service id to check.' },
+      },
+      required: ['id'],
+    },
+    handler: checkServiceHandler,
   },
 ];
 

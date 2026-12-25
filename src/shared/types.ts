@@ -5,6 +5,14 @@ export type ToolCallId = string;
 import type { SandboxManifest, Permission } from '../sandbox/manifest';
 export type { SandboxManifest, Permission };
 
+import type {
+  Service,
+  ServiceKind,
+  ServiceOwner,
+  ServiceStatus,
+} from '../services/types';
+export type { Service, ServiceKind, ServiceOwner, ServiceStatus };
+
 
 export type TaskStatus =
   | 'pending'

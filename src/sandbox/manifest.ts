@@ -10,6 +10,21 @@ export const PERMISSIONS = [
   'ai:complete',
 ] as const;
 
+// Service permission class: "net:service:<id>" grants a sandbox the right to
+// call a specific registered service (by id) via ctx.service.call(). The base
+// capability is "net:service"; the scope is the service id.
+export const SERVICE_PERMISSION_PREFIX = 'net:service:';
+
+export function isServicePermission(perm: string): boolean {
+  return perm.startsWith(SERVICE_PERMISSION_PREFIX);
+}
+
+export function servicePermissionId(perm: string): string | null {
+  if (!isServicePermission(perm)) return null;
+  const id = perm.slice(SERVICE_PERMISSION_PREFIX.length);
+  return id.length > 0 ? id : null;
+}
+
 export type Permission = (typeof PERMISSIONS)[number];
 
 export const PermissionSchema = z.enum(PERMISSIONS);
@@ -22,6 +37,9 @@ export const ScopedPermissionSchema = z
   .min(1)
   .refine(
     (v) => {
+      if (v.startsWith(SERVICE_PERMISSION_PREFIX)) {
+        return v.length > SERVICE_PERMISSION_PREFIX.length;
+      }
       const parts = v.split(':');
       if (parts.length < 2) return false;
       const base = `${parts[0]}:${parts[1]}`;
@@ -43,6 +61,12 @@ export interface ParsedPermission {
 }
 
 export function parsePermission(perm: string): ParsedPermission {
+  if (perm.startsWith(SERVICE_PERMISSION_PREFIX)) {
+    return {
+      base: 'net:service' as Permission,
+      scope: perm.slice(SERVICE_PERMISSION_PREFIX.length),
+    };
+  }
   const parts = perm.split(':');
   const base = `${parts[0]}:${parts[1]}` as Permission;
   const scope = parts.length > 2 ? parts.slice(2).join(':') : null;

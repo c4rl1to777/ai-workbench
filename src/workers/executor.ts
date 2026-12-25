@@ -3,9 +3,12 @@ import { queue } from '../sandbox/queue';
 import { registry } from '../sandbox/registry';
 import {
   hasPermission,
+  isServicePermission,
+  servicePermissionId,
   type Permission,
   type SandboxManifest,
 } from '../sandbox/manifest';
+import { callService } from '../services/call';
 import type { TaskRecord } from '../shared/types';
 import {
   MIME_TABLE,
@@ -229,6 +232,12 @@ interface SandboxContext {
       durationSec: number;
     }>;
   };
+  service: {
+    call(
+      operation: string,
+      args?: Record<string, unknown>,
+    ): Promise<{ ok: boolean; data?: unknown; error?: string }>;
+  };
 }
 
 function buildContext(
@@ -306,6 +315,36 @@ function buildContext(
     },
     params: task.params ?? {},
     resumeData: task.checkpoint ?? null,
+    service: {
+      async call(
+        operation: string,
+        args: Record<string, unknown> = {},
+      ): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+        const serviceIds = manifest.permissions
+          .filter((p) => isServicePermission(p))
+          .map((p) => servicePermissionId(p))
+          .filter((id): id is string => id !== null);
+        if (serviceIds.length === 0) {
+          throw permissionDenied('net:service');
+        }
+        // The sandbox may declare one or more net:service:<id> permissions.
+        // Try each declared service; the first that declares the operation wins.
+        let lastError = `no declared service supports operation '${operation}'`;
+        for (const serviceId of serviceIds) {
+          const res = await callService(serviceId, operation, args);
+          if (res.ok) return res;
+          if (
+            res.error &&
+            res.error.includes('does not declare capability')
+          ) {
+            lastError = res.error;
+            continue;
+          }
+          return res;
+        }
+        return { ok: false, error: lastError };
+      },
+    },
     audio: {
       async decode(bytes: Uint8Array, opts?: { sampleRate?: number }) {
         if (!canAudioDecode) throw permissionDenied('net:fetch');

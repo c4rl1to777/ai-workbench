@@ -7,6 +7,7 @@ import type {
   TaskId,
   TaskRecord,
 } from './types';
+import type { Service } from '../services/types';
 
 export interface HaukiDB extends DBSchema {
   tasks: {
@@ -41,10 +42,14 @@ export interface HaukiDB extends DBSchema {
       'by-updated': number;
     };
   };
+  services: {
+    key: string;
+    value: Service;
+  };
 }
 
 const DB_NAME = 'hauki';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 let dbPromise: Promise<IDBPDatabase<HaukiDB>> | null = null;
 
@@ -78,6 +83,9 @@ export function getDb(): Promise<IDBPDatabase<HaukiDB>> {
         if (!db.objectStoreNames.contains('chats')) {
           const chats = db.createObjectStore('chats', { keyPath: 'id' });
           chats.createIndex('by-updated', 'updatedAt');
+        }
+        if (oldVersion < 4 && !db.objectStoreNames.contains('services')) {
+          db.createObjectStore('services', { keyPath: 'id' });
         }
       },
     });

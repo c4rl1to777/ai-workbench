@@ -3,8 +3,10 @@ import { runBridge } from '../ai/bridge';
 import { runTool } from '../ai/tools';
 import { SandboxPreview } from './sandbox-preview';
 import { registry } from '../sandbox/registry';
+import { serviceRegistry } from '../services/registry';
 import type { SandboxManifest } from '../sandbox/manifest';
 import type { ChatMessage, ChatRecord, ChatToolCall } from '../shared/types';
+import type { Service } from '../services/types';
 import {
   createChat,
   deleteChat,
@@ -90,6 +92,153 @@ function RunApprovalCard(props: RunApprovalCardProps) {
   );
 }
 
+interface ServicesDrawerProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
+  const [services, setServices] = useState<Service[]>([]);
+  const [tokens, setTokens] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = async () => {
+    try {
+      setServices(await serviceRegistry.list());
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    void refresh();
+  }, [open]);
+
+  const onCheck = async (id: string) => {
+    setBusy(id);
+    setError(null);
+    try {
+      await runTool('checkService', { id });
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onRemove = async (id: string) => {
+    if (!confirm(`Remove service "${id}"?`)) return;
+    setBusy(id);
+    setError(null);
+    try {
+      await serviceRegistry.remove(id);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onSetToken = async (id: string) => {
+    const token = (tokens[id] ?? '').trim();
+    if (!token) return;
+    setBusy(id);
+    setError(null);
+    try {
+      await serviceRegistry.setToken(id, token);
+      setTokens((t) => ({ ...t, [id]: '' }));
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (!open) return null;
+
+  return (
+    <aside class="services-drawer" aria-label="Services">
+      <header class="services-drawer-header">
+        <span>Services</span>
+        <button type="button" onClick={onClose} aria-label="Close">
+          ×
+        </button>
+      </header>
+      {error && <div class="services-error">{error}</div>}
+      <ul class="services-list">
+        {services.map((s) => (
+          <li key={s.id} class="services-item">
+            <div class="services-item-top">
+              <span class="services-name">{s.name}</span>
+              <span class={`services-status services-status-${s.status}`}>
+                {s.status}
+              </span>
+            </div>
+            <div class="services-item-meta">
+              <span class="services-id">{s.id}</span>
+              <span class="services-url">{s.baseUrl}</span>
+            </div>
+            <div class="services-item-meta">
+              <span class="services-lastseen">
+                {s.lastSeenAt
+                  ? `last seen ${new Date(s.lastSeenAt).toLocaleTimeString()}`
+                  : 'never seen'}
+              </span>
+            </div>
+            <div class="services-item-actions">
+              <button
+                type="button"
+                onClick={() => void onCheck(s.id)}
+                disabled={busy === s.id}
+              >
+                Check
+              </button>
+              <button
+                type="button"
+                class="services-remove"
+                onClick={() => void onRemove(s.id)}
+                disabled={busy === s.id}
+              >
+                Remove
+              </button>
+            </div>
+            <div class="services-token-row">
+              <input
+                type="password"
+                class="services-token-input"
+                placeholder="token…"
+                value={tokens[s.id] ?? ''}
+                onInput={(e) =>
+                  setTokens((t) => ({
+                    ...t,
+                    [s.id]: (e.target as HTMLInputElement).value,
+                  }))
+                }
+              />
+              <button
+                type="button"
+                onClick={() => void onSetToken(s.id)}
+                disabled={busy === s.id || !(tokens[s.id] ?? '').trim()}
+              >
+                Set token
+              </button>
+            </div>
+          </li>
+        ))}
+        {services.length === 0 && (
+          <li class="services-empty">No services registered.</li>
+        )}
+      </ul>
+    </aside>
+  );
+}
+
 interface ChatPanelProps {
   sidebarOpen?: boolean;
 }
@@ -101,6 +250,7 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
   const [inputText, setInputText] = useState<string>('');
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
   const [showJump, setShowJump] = useState<boolean>(false);
+  const [servicesOpen, setServicesOpen] = useState<boolean>(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -496,6 +646,12 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
           <div class="chat-overflow-menu">
             <button
               type="button"
+              onClick={() => setServicesOpen((v) => !v)}
+            >
+              Services
+            </button>
+            <button
+              type="button"
               class="chat-overflow-danger"
               onClick={() => void clearChat()}
               disabled={isStreaming || messages.length === 0}
@@ -634,6 +790,10 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
       </div>
     </div>
       </div>
+      <ServicesDrawer
+        open={servicesOpen}
+        onClose={() => setServicesOpen(false)}
+      />
     </div>
   );
 }
