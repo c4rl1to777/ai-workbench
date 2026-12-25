@@ -1111,7 +1111,11 @@ export const TOOLS: ToolDef[] = [
             'Operation arguments (JSON object). Defaults to {}. Workspace-scoped ' +
             'operations (exec.run, files.*, serve.*, workspaces.get/delete) ' +
             'require args.workspaceId, e.g. { "workspaceId": "smoke", ' +
-            '"command": "echo hello world" }.',
+            '"command": "echo", "args": ["hello", "world"] }. NOTE: for ' +
+            'exec.run and serve.start, `command` is the executable ONLY and ' +
+            'arguments go in the separate `args` array — the host spawns with ' +
+            'shell:false, so "echo hello world" as command fails with ENOENT. ' +
+            'For shell features use { "command": "sh", "args": ["-c", "..."] }.',
         },
         approved: {
           type: 'boolean',

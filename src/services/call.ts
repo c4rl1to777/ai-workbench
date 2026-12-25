@@ -359,6 +359,20 @@ export async function callService(
         };
       }
     }
+    if (
+      (operation === 'exec.run' || operation === 'serve.start') &&
+      typeof args.command === 'string' &&
+      /\s/.test(args.command.trim())
+    ) {
+      return {
+        ok: false,
+        error:
+          `'${operation}' takes command as the executable ONLY (shell:false). ` +
+          `Got command "${args.command}" containing whitespace — split it: ` +
+          `{ command: "echo", args: ["hello", "world"] }. For shell features ` +
+          `use { command: "sh", args: ["-c", "..."] }.`,
+      };
+    }
     const token = await resolveToken(service);
     if (service.tokenRef && !token) {
       return {

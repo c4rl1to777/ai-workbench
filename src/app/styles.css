@@ -1438,6 +1438,22 @@ body.resizing * {
   line-height: 1.4;
 }
 
+.services-hint {
+  margin: var(--space-1) var(--space-2);
+  padding: var(--space-1);
+  color: var(--text-muted);
+  font-size: 11px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  line-height: 1.5;
+}
+
+.services-hint code {
+  font-family: var(--font-mono);
+  color: var(--text);
+}
+
 .services-list {
   list-style: none;
   margin: 0;

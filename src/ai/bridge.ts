@@ -108,6 +108,12 @@ Rules:
   an id the path has an empty segment and the host answers 404. If you don't
   know a workspace id, call workspaces.list first (only if the service
   declares it) or ask the user. Never guess an id silently.
+- exec.run takes `command` (the executable ONLY, e.g. "echo") plus a separate
+  `args` array (e.g. ["hello", "world"]). The host spawns with shell:false —
+  there is NO shell interpolation, so "echo hello world" as `command` fails
+  with ENOENT, and pipes / && / globbing do not work. For shell features,
+  invoke a shell explicitly: { command: "sh", args: ["-c", "echo hi | wc -c"] }.
+  Same rule applies to serve.start.
 - Auth: the host requires \`Authorization: Bearer <token>\` on every /v1 route
   except health, discovery and peer registration. A 401 means the service has
   no token attached — tell the user to create one with

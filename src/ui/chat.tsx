@@ -256,6 +256,12 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
       </header>
       {error && <div class="services-error">{error}</div>}
       {corsHint && <div class="services-cors-hint">{corsHint}</div>}
+      <div class="services-hint">
+        exec.run / serve.start take <code>command</code> as the executable
+        only plus a separate <code>args</code> array (shell:false). Use{' '}
+        <code>{'{ command: "sh", args: ["-c", "..."] }'}</code> for shell
+        features.
+      </div>
       <ul class="services-list">
         {services.map((s) => (
           <li key={s.id} class="services-item">

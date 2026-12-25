@@ -121,7 +121,68 @@
 > current_phase: aiwb-phase-0007
 > ai_focus: "Service registry round 5: Match services to work with aiwb-host service at port 7777"
 > iteration_goal: "Add a Service registry:"
-> iteration_instructions: "Verify src/shared/settings.ts declares `serviceTokens?: Record<string, string>` on Settings and that setSettings accepts Partial<Settings>. If not, add the field there. Also confirm the host's discovery route is `/.well-known/workbench-host` (it is, per src/handlers/discovery.js) and that capabilities normalize from short scopes via normalizeCapabilities."
+> iteration_instructions: |
+  Is there any way to make the AI's toolset and localhost aiwb-host execution more straightforward:
+  
+  ==
+  can you use the local host service at localhost:7777 and test with a hello world echo type run?
+  Here's where things stand:
+  
+  **What worked**
+  - `checkService` ? `local-7777` is reachable (HTTP 200, 23ms).
+  - `discoverService` ? host `DESKTOP-RHOP8UF`, protocol v1, advertises `exec.run`, `files.*`, `serve.*`, `peers.*`.
+  
+  **What's pending**
+  - `exec.run` is a risky operation, so it returned `requiresConfirmation: true` and **has not run yet**. I'm waiting on your approval.
+  
+  **One caveat:** the service does **not** declare `workspaces.list`, so I couldn't look up a real workspace id. I guessed `"default"` for the echo test  if that workspace doesn't exist on the host, the call will 404 and you'll need to tell me the correct id.
+  
+  So: **approve the `exec.run` call** (`workspaceId: "default"`, `command: "echo hello world"`) and I'll re-issue it with `approved: true` to get your hello world back.
+  The workspace id is: smoke
+  Approved
+  Hello world works. ?
+  
+  **Result**
+  ```
+  stdout: "hello world\n"
+  stderr: ""
+  exitCode: 0
+  durationMs: 98
+  ```
+  
+  **What the test taught us about `local-7777`'s `exec.run`:**
+  - Requires `workspaceId`  `smoke` is valid.
+  - `command` is the **executable only**, not a shell string. `"echo hello world"` ? `spawn echo hello world ENOENT`.
+  - Arguments go in a separate `args` array: `{ command: "echo", args: ["hello", "world"] }`.
+  - No shell interpolation  so no pipes, `&&`, or globbing unless you invoke a shell explicitly (e.g. `command: "sh", args: ["-c", "..."]`).
+  
+  The host service is healthy and usable for exec. Want me to try anything else  a shell one-liner, `files.list` on `smoke`, or `serve.start`?
+  args: {
+    "id": "local-7777",
+    "operation": "exec.run",
+    "args": {
+      "workspaceId": "smoke",
+      "command": "echo",
+      "args": [
+        "hello",
+        "world"
+      ]
+    },
+    "approved": true
+  }
+  result: {
+    "ok": true,
+    "data": {
+      "stdout": "hello world\n",
+      "stderr": "",
+      "exitCode": 0,
+      "signal": null,
+      "durationMs": 98
+    }
+  }
+  ==
+  
+  Should there be a guidance somewhere regarding the binary/shell line distinction?
 > context_files: [aiwb-file-0018, aiwb-file-0017, aiwb-file-0016, aiwb-file-0005, aiwb-file-0013, aiwb-file-0028, aiwb-file-0006, aiwb-file-0076, aiwb-file-0077, aiwb-file-0083, aiwb-file-0072, aiwb-file-0019, duckeng-file-0002, aiwb-file-0070, aiwb-file-0022, aiwb-file-0040, aiwb-file-0046, aiwb-file-0020, aiwb-file-0012, aiwb-file-0023, aiwb-file-0050, aiwb-file-0008, aiwb-file-0009, aiwb-file-0010, aiwb-file-0011, aiwb-file-0063, aiwb-file-0085, aiwb-file-0079, aiwb-file-0035]
 > last_build_id: ""
 > last_build_status: success
