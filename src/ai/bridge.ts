@@ -124,7 +124,7 @@ Rules:
   still declare the operation in its capabilities.
 - serve.start returns { serveId, port, proxyUrl, pid, startedAt,
   portAssignedByHost: true }. The host ALWAYS assigns the port and passes it
-  to the child as $PORT; a caller-supplied `port` is ignored (and logged).
+  to the child as $PORT; a caller-supplied \`port\` is ignored (and logged).
   The server MUST bind $PORT — never a literal port. If args hardcode a port
   (e.g. ["-m","http.server","9091"]) the child binds 9091 while the host
   probes its own assigned port, and readiness times out with a 504 whose
