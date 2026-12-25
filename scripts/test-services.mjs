@@ -3,7 +3,7 @@
 // Usage: node scripts/test-services.mjs [port]
 import http from 'node:http';
 
-const port = Number(process.argv[2] || 8787);
+const port = Number(process.argv[2] || 7777);
 const base = `http://localhost:${port}`;
 
 function request(method, path, body, headers = {}) {

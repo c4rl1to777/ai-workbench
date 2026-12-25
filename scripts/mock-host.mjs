@@ -3,7 +3,7 @@
 // Usage: node scripts/mock-host.mjs [port]
 import http from 'node:http';
 
-const port = Number(process.argv[2] || 8787);
+const port = Number(process.argv[2] || 7777);
 
 const wellKnown = {
   name: 'Mock Hauki Host',

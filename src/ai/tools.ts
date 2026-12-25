@@ -987,7 +987,7 @@ export const TOOLS: ToolDef[] = [
         },
         baseUrl: {
           type: 'string',
-          description: 'Base URL of the service, e.g. "http://localhost:8787".',
+          description: 'Base URL of the service, e.g. "http://localhost:7777".',
         },
         owner: {
           type: 'string',

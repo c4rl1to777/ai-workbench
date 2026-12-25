@@ -35,7 +35,7 @@ describe('callService capability gating', () => {
       name: 'Host',
       description: 'test host',
       kind: 'host',
-      baseUrl: 'http://localhost:8787',
+      baseUrl: 'http://localhost:7777',
       owner: 'self',
       capabilities: ['workspaces.list', 'exec.run'],
       addedAt: Date.now(),
