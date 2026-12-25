@@ -1,6 +1,7 @@
 import { serviceRegistry } from './registry';
 import type { Service, ServiceKind, ServiceOwner } from './types';
-import { getSettings, updateSettings } from '../shared/settings';
+import { getSettings, setSettings } from '../shared/settings';
+import { normalizeCapabilities } from './call';
 
 export interface WellKnown {
   name?: string;
@@ -8,6 +9,7 @@ export interface WellKnown {
   kind?: ServiceKind;
   owner?: ServiceOwner;
   capabilities?: string[];
+  rawCapabilities?: string[];
   protocolVersion?: string;
   tokenRequired?: boolean;
 }
@@ -45,7 +47,8 @@ function slugify(input: string): string {
 }
 
 export async function fetchWellKnown(baseUrl: string): Promise<WellKnown> {
-  const url = `${baseUrl}/.well-known/hauki.json`;
+  const base = baseUrl.replace(/\/+$/, '');
+  const url = `${base}/.well-known/workbench-host`;
   const res = await fetch(url, {
     method: 'GET',
     headers: { Accept: 'application/json' },
@@ -57,7 +60,15 @@ export async function fetchWellKnown(baseUrl: string): Promise<WellKnown> {
   if (!data || typeof data !== 'object') {
     throw new Error('well-known response is not a JSON object');
   }
-  return data;
+  // Hosts advertise short scope names ("exec", "fs:read", ...). Expand them
+  // to the dotted operation names this client understands, keeping the raw
+  // list on the returned object for display.
+  const raw = Array.isArray(data.capabilities) ? data.capabilities : [];
+  return {
+    ...data,
+    capabilities: normalizeCapabilities(raw),
+    rawCapabilities: raw,
+  } as WellKnown;
 }
 
 export async function installService(
@@ -80,7 +91,12 @@ export async function installService(
 
     const tokenRef = `service:${id}:token`;
     if (input.token) {
-      await updateSettings({ [tokenRef]: input.token } as Record<string, unknown>);
+      const current = await getSettings();
+      const serviceTokens = {
+        ...(current.serviceTokens ?? {}),
+        [id]: input.token,
+      };
+      await setSettings({ serviceTokens });
     }
 
     const existing = await serviceRegistry.get(id);
@@ -109,8 +125,8 @@ export async function installService(
 
 export async function getServiceToken(service: Service): Promise<string | null> {
   try {
-    const settings = (await getSettings()) as Record<string, unknown>;
-    const v = settings[service.tokenRef];
+    const settings = await getSettings();
+    const v = settings.serviceTokens?.[service.id];
     return typeof v === 'string' && v.length > 0 ? v : null;
   } catch {
     return null;

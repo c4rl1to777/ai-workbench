@@ -112,6 +112,8 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
       const list = await serviceRegistry.list();
       setServices(list);
       const store = (globalThis as any).__tokenStore;
+      const { getSettings } = await import('../shared/settings');
+      const settings = await getSettings();
       const next: Record<string, boolean> = {};
       for (const s of list) {
         let present = false;
@@ -127,6 +129,10 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
           } catch {
             present = false;
           }
+        }
+        if (!present) {
+          const t = settings.serviceTokens?.[s.id];
+          present = typeof t === 'string' && t.length > 0;
         }
         next[s.id] = present;
       }

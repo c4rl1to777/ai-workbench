@@ -45,18 +45,19 @@ export async function setToken(id: string, token: string): Promise<void> {
   }
   const ref = service.tokenRef || `svc:${id}`;
   const store = (globalThis as any).__tokenStore;
-  if (!store) {
-    throw new Error('token store unavailable');
+  if (store) {
+    if (typeof store.set === 'function') {
+      store.set(ref, token);
+    } else if (typeof store.setToken === 'function') {
+      store.setToken(ref, token);
+    } else if (store.tokens && typeof store.tokens === 'object') {
+      store.tokens[ref] = token;
+    }
   }
-  if (typeof store.set === 'function') {
-    store.set(ref, token);
-  } else if (typeof store.setToken === 'function') {
-    store.setToken(ref, token);
-  } else if (store.tokens && typeof store.tokens === 'object') {
-    store.tokens[ref] = token;
-  } else {
-    throw new Error('token store has no set/setToken/tokens');
-  }
+  const { getSettings, setSettings } = await import('../shared/settings');
+  const current = await getSettings();
+  const serviceTokens = { ...(current.serviceTokens ?? {}), [id]: token };
+  await setSettings({ serviceTokens });
   if (service.tokenRef !== ref) {
     await update(id, { tokenRef: ref });
   }
@@ -64,16 +65,28 @@ export async function setToken(id: string, token: string): Promise<void> {
 
 export async function clearToken(id: string): Promise<void> {
   const service = await get(id);
-  if (!service || !service.tokenRef) return;
+  if (!service) return;
   const store = (globalThis as any).__tokenStore;
-  if (!store) return;
+  if (store && service.tokenRef) {
+    try {
+      if (typeof store.delete === 'function') {
+        store.delete(service.tokenRef);
+      } else if (typeof store.remove === 'function') {
+        store.remove(service.tokenRef);
+      } else if (store.tokens && typeof store.tokens === 'object') {
+        delete store.tokens[service.tokenRef];
+      }
+    } catch {
+      /* ignore */
+    }
+  }
   try {
-    if (typeof store.delete === 'function') {
-      store.delete(service.tokenRef);
-    } else if (typeof store.remove === 'function') {
-      store.remove(service.tokenRef);
-    } else if (store.tokens && typeof store.tokens === 'object') {
-      delete store.tokens[service.tokenRef];
+    const { getSettings, setSettings } = await import('../shared/settings');
+    const current = await getSettings();
+    if (current.serviceTokens && id in current.serviceTokens) {
+      const serviceTokens = { ...current.serviceTokens };
+      delete serviceTokens[id];
+      await setSettings({ serviceTokens });
     }
   } catch {
     /* ignore */

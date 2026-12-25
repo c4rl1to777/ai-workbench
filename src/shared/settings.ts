@@ -8,6 +8,7 @@ export interface Settings {
   model: string;
   temperature: number;
   maxTokens: number;
+  serviceTokens?: Record<string, string>;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -49,6 +50,10 @@ export async function getSettings(): Promise<Settings> {
       Object.assign(result, { [k]: raw });
     }
   }
+  const serviceTokens = await db.get('kv', keyFor('serviceTokens'));
+  if (serviceTokens !== undefined) {
+    result.serviceTokens = serviceTokens as Record<string, string>;
+  }
   return result;
 }
 
@@ -67,4 +72,5 @@ export async function clearSettings(): Promise<void> {
   for (const k of keys) {
     await db.delete('kv', keyFor(k));
   }
+  await db.delete('kv', keyFor('serviceTokens'));
 }

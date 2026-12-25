@@ -290,22 +290,31 @@ export async function discoverService(baseUrl: string): Promise<DiscoverResult> 
   }
 }
 
-function resolveToken(service: Service): string | null {
+async function resolveToken(service: Service): Promise<string | null> {
   try {
     const store = (globalThis as any).__tokenStore;
-    if (!store) return null;
-    if (typeof store.get === 'function') {
-      const t = store.get(service.tokenRef);
-      if (typeof t === 'string' && t.length > 0) return t;
+    if (store) {
+      if (typeof store.get === 'function') {
+        const t = store.get(service.tokenRef);
+        if (typeof t === 'string' && t.length > 0) return t;
+      }
+      if (typeof store.getToken === 'function') {
+        const t = store.getToken(service.tokenRef);
+        if (typeof t === 'string' && t.length > 0) return t;
+      }
+      if (store.tokens && typeof store.tokens === 'object') {
+        const t = store.tokens[service.tokenRef];
+        if (typeof t === 'string' && t.length > 0) return t;
+      }
     }
-    if (typeof store.getToken === 'function') {
-      const t = store.getToken(service.tokenRef);
-      if (typeof t === 'string' && t.length > 0) return t;
-    }
-    if (store.tokens && typeof store.tokens === 'object') {
-      const t = store.tokens[service.tokenRef];
-      if (typeof t === 'string' && t.length > 0) return t;
-    }
+  } catch {
+    /* ignore */
+  }
+  try {
+    const { getSettings } = await import('../shared/settings');
+    const settings = await getSettings();
+    const t = settings.serviceTokens?.[service.id];
+    if (typeof t === 'string' && t.length > 0) return t;
   } catch {
     /* ignore */
   }
@@ -350,7 +359,8 @@ export async function callService(
         };
       }
     }
-    if (service.tokenRef && !resolveToken(service)) {
+    const token = await resolveToken(service);
+    if (service.tokenRef && !token) {
       return {
         ok: false,
         error: `service '${id}' requires a token (tokenRef '${service.tokenRef}') but none is stored`,
@@ -365,7 +375,6 @@ export async function callService(
     }
     const url = base + urlPath;
     const headers: Record<string, string> = { 'content-type': 'application/json' };
-    const token = resolveToken(service);
     if (token) headers['authorization'] = `Bearer ${token}`;
 
     const init: RequestInit = { method: op.method, headers };
