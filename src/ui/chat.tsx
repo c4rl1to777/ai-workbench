@@ -32,6 +32,49 @@ function isRiskyPermission(perm: string): boolean {
   return RISKY_PERMISSIONS.has(base);
 }
 
+const URL_RE = /\bhttps?:\/\/[^\s<>"'`)\]]+/g;
+
+function linkify(text: string): Array<string | { href: string; label: string }> {
+  const out: Array<string | { href: string; label: string }> = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  URL_RE.lastIndex = 0;
+  while ((m = URL_RE.exec(text)) !== null) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    const raw = m[0];
+    // Trim trailing punctuation that's likely sentence punctuation, not URL.
+    const trimmed = raw.replace(/[.,;:!?]+$/, '');
+    out.push({ href: trimmed, label: trimmed });
+    last = m.index + trimmed.length;
+    URL_RE.lastIndex = last;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+function LinkifiedText({ text }: { text: string }) {
+  const parts = linkify(text);
+  return (
+    <>
+      {parts.map((p, i) =>
+        typeof p === 'string' ? (
+          <span key={i}>{p}</span>
+        ) : (
+          <a
+            key={i}
+            href={p.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="chat-link"
+          >
+            {p.label}
+          </a>
+        ),
+      )}
+    </>
+  );
+}
+
 interface RunApprovalCardProps {
   sandboxId: string;
   permissions: string[];
@@ -815,7 +858,9 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
       >
         {messages.map((m, idx) => (
           <div key={idx} class={`chat-msg chat-msg-${m.role}`}>
-            <div class="chat-bubble">{m.content}</div>
+            <div class="chat-bubble">
+              <LinkifiedText text={m.content} />
+            </div>
             {m.toolCalls && m.toolCalls.length > 0 && (
               <div class="chat-toolcalls">
                 {m.toolCalls.map((tc, j) => {

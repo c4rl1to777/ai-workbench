@@ -122,13 +122,148 @@
 > ai_focus: Help get service / localhost port probe to work for AI / tools
 > iteration_goal: Get browser port probe to work for AI chat
 > iteration_instructions: |
-  Can you help match the ai tool side to this commit on the aiwb-host:
+  Please see the following chat from the app - it seems the AI needs to use the proxy, but me/end-user should use the direct link.
+  
+  How can we make the AI aware of this please? 
+  
+  Also, it would be nice to auto-expand links in the chat
   
   ==
-    → Root cause of the 9091 timeout: `python3 -m http.server 9091` binds 9091, but the host assigns its own free port (45471) and probes *that* — so readiness sees ECONNREFUSED for 15s and SIGKILLs the child. The retry worked because `sh -c 'exec python3 -m http.server "${PORT:-...}"'` binds the host-assigned $PORT.                                                                          Fixes applied in src/handlers/serve.js:                          1. Host now ALWAYS assigns the port; a caller-supplied `body.port` is ignored and logged (previously it was honored, which guaranteed a mismatch with the probe).                                  2. Added `findHardcodedPort(args)` — scans argv for a bare/`--port`/`-p` port number and warns at start time when it differs from the host-assigned port.
-  3. The 504 `readiness_timeout` detail now includes a hint when args hardcode a different port, and `diagnostics.hardcodedPort` is returned.                                                        4. 201 response includes `portAssignedByHost: true`.                                                                              Next: consider surfacing the same hint in the console/CLI serve UI, and document in the serve API that servers must bind `$PORT` (never a literal port). Also worth adding a test that `serve.start` with `args: ["-m","http.server","9091"]` returns a 504 whose detail mentions the hardcoded-port mismatch.
+  
+  ?
+  hauki
+  Files
+  Sandboxes
+  Browser
+  Settings
+  Tasks
+  + New chat
+  
+  Can you help write a hello wo
+  8 min ago
+  Can you help write a hello world page on
+  Can you help write a hello world page on the localhost:7777 workspace smoke and serve it?
+  I've prepared the write  it's waiting on your approval.
+  
+  **What's queued:** writing `index.html` (a Hello World page) into the `smoke` workspace on `localhost:7777`.
+  
+  Two notes before you approve:
+  
+  - The host doesn't declare `workspaces.list`, so I couldn't verify the `smoke` workspace exists  I'm taking your word for the id. If it's wrong, the write will fail and we can sort out the real id.
+  - After the write goes through, I'll start a server with `serve.start` (which will need its own approval), then probe it to confirm it's actually reachable from your browser rather than just from the host.
+  
+  Reply **approved** and I'll continue.
+  Approved
+  Done  the page is live and verified (HTTP 200).
+  
+  **Open this URL:**
+  
+  ```
+  http://localhost:7777/proxy/smoke/sv_cSdUuMOf-VGkPtsj/index.html
+  ```
+  
+  Two things worth knowing:
+  
+  - **Use the proxy URL, not `localhost:33049`.** The server is bound to loopback on the host machine, which isn't your browser's machine  `http://localhost:33049/index.html` fails with "Failed to fetch" from your tab. The `/proxy/...` route goes through the host, which does work.
+  - **The first attempt was rejected** because `python3 -m http.server` binds `0.0.0.0` by default and the host enforces loopback-only. Adding `--bind 127.0.0.1` fixed it. Note the host assigns the port itself (33049 here)  it can change on restart, so re-check `serve.list` if the link goes stale.
+  
+  The server is still running (pid 18550). Say the word and I'll stop it.
+  args: {
+    "id": "local-7777",
+    "operation": "files.write",
+    "args": {
+      "workspaceId": "smoke",
+      "path": "index.html",
+      "content": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Hello World</title>\n  <style>\n    body { font-family: system-ui, sans-serif; display: grid; place-items: center; height: 100vh; margin: 0; background: #111; color: #eee; }\n    h1 { font-size: 3rem; }\n  </style>\n</head>\n<body>\n  <h1>Hello, World!</h1>\n</body>\n</html>\n"
+    },
+    "approved": true
+  }
+  result: {
+    "ok": true,
+    "data": {
+      "ok": true,
+      "size": 341
+    }
+  }
+  args: {
+    "id": "local-7777",
+    "operation": "serve.start",
+    "args": {
+      "workspaceId": "smoke",
+      "command": "sh",
+      "args": [
+        "-c",
+        "exec python3 -m http.server \"$PORT\""
+      ]
+    },
+    "approved": true
+  }
+  result: {
+    "ok": false,
+    "error": "HTTP 400 (Server bound to a non-loopback address on port 44177): {\"error\":\"bind_not_loopback\",\"detail\":\"Server bound to a non-loopback address on port 44177\",\"diagnostics\":{\"port\":44177,\"raw\":\"LISTEN 0      5                       0.0.0.0:44177      0.0.0.0:*    users:((\\\"python3\\\",pid=18547,fd=3))         \"}}",
+    "data": {
+      "error": "bind_not_loopback",
+      "detail": "Server bound to a non-loopback address on port 44177",
+      "diagnostics": {
+  args: {
+    "id": "local-7777",
+    "operation": "serve.start",
+    "args": {
+      "workspaceId": "smoke",
+      "command": "sh",
+      "args": [
+        "-c",
+        "exec python3 -m http.server \"$PORT\" --bind 127.0.0.1"
+      ]
+    },
+    "approved": true
+  }
+  result: {
+    "ok": true,
+    "data": {
+      "serveId": "sv_cSdUuMOf-VGkPtsj",
+      "port": 33049,
+      "proxyUrl": "/proxy/smoke/sv_cSdUuMOf-VGkPtsj/",
+      "pid": 18550,
+      "startedAt": "2026-12-25T14:04:51.901Z",
+      "portAssignedByHost": true
+    }
+  }
+  args: {
+    "url": "http://localhost:33049/index.html"
+  }
+  result: {
+    "ok": true,
+    "data": {
+      "ok": false,
+      "error": "Failed to fetch",
+      "durationMs": 16
+    }
+  }
+  args: {
+    "id": "local-7777",
+    "workspaceId": "smoke",
+    "port": 33049,
+    "path": "/index.html"
+  }
+  result: {
+    "ok": true,
+    "data": {
+      "ok": true,
+      "status": 200,
+      "url": "http://localhost:7777/proxy/smoke/sv_cSdUuMOf-VGkPtsj/index.html",
+      "serveId": "sv_cSdUuMOf-VGkPtsj",
+      "durationMs": 50
+    }
+  }
+  ? Latest
+  Message (Enter to send, Shift+Enter for newline)
+  
+  Send
+  status: ping ok @ 1798207387636
+  
   ==
-> context_files: [aiwb-file-0018, aiwb-file-0017, aiwb-file-0016, aiwb-file-0005, aiwb-file-0013, aiwb-file-0028, aiwb-file-0006, aiwb-file-0076, aiwb-file-0077, aiwb-file-0083, aiwb-file-0072, aiwb-file-0019, duckeng-file-0002, aiwb-file-0070, aiwb-file-0022, aiwb-file-0040, aiwb-file-0046, aiwb-file-0020, aiwb-file-0012, aiwb-file-0023, aiwb-file-0050, aiwb-file-0008, aiwb-file-0009, aiwb-file-0010, aiwb-file-0011, aiwb-file-0063, aiwb-file-0085, aiwb-file-0079, aiwb-file-0035]
+> context_files: [aiwb-file-0018, aiwb-file-0019, aiwb-file-0050]
 > last_build_id: ""
 > last_build_status: success
 

@@ -558,6 +558,17 @@ body.resizing * {
   background: var(--bg-elev);
 }
 
+.chat-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  word-break: break-all;
+}
+
+.chat-link:hover {
+  color: #60a5fa;
+}
+
 .chat-toolcalls {
   display: flex;
   flex-direction: column;

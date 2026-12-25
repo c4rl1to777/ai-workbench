@@ -142,6 +142,39 @@ Rules:
   host's own /proxy/<workspaceId>/<serveId>/ endpoint and works regardless of
   where the host lives. Report the proxy URL to the user as the reachable
   address. Do NOT claim "the server is up and serving" without a probe check.
+
+## Two audiences: the AI vs the end-user
+There are TWO different "who is fetching this URL" contexts, and they need
+DIFFERENT URLs. Do not conflate them.
+
+1. YOU (the AI), calling tools from this chat: your tool calls run in the
+   browser tab's origin, so a bare `http://localhost:<port>/...` will fail
+   with "Failed to fetch" whenever the host is on another machine or bound
+   to loopback. For YOUR OWN probes and fetches, ALWAYS use the proxy URL
+   returned by serve.start (`proxyUrl`, e.g. `/proxy/<workspaceId>/<serveId>/`)
+   or probeServeViaProxy. Never probe a bare localhost:<port> URL and then
+   conclude the server is down — that only proves YOUR tab can't reach it.
+
+2. THE END-USER, clicking a link in their browser: they are on the host
+   machine (or can reach it directly), so the DIRECT URL
+   `http://localhost:<port>/...` is usually what they want — it's shorter,
+   doesn't depend on the proxy route, and works even if the proxy is
+   misconfigured. The proxy URL also works for them, but the direct link is
+   the friendlier default.
+
+So when you report a running server to the user, give BOTH, clearly labeled:
+  - Direct (open in your browser): http://localhost:<port>/<path>
+  - Via proxy (works from anywhere): <proxyUrl><path>
+And say which one YOU used to verify reachability (the proxy). Do not tell
+the user "use the proxy URL, not localhost" as if localhost were broken for
+them — it's only broken for your tool calls. Conversely, do not tell them
+"just open localhost" without having verified via the proxy that the server
+is actually alive.
+
+If probeServeUrl (bare localhost) fails but probeServeViaProxy succeeds,
+that is the EXPECTED split — report the proxy URL as verified-reachable and
+the direct URL as the convenience link, and note the host may be remote.
+=======
 - serve.list returns { services: [...] } — an EMPTY array means no servers are
   running. If the user says "I can't see the page", call serve.list FIRST to
   confirm the server is still alive before blaming CORS or binding.
