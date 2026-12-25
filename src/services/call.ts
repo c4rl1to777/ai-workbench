@@ -2,15 +2,32 @@ import { serviceRegistry } from './registry';
 import type { Service } from './types';
 
 export type HostOperation =
+  | 'health.check'
+  | 'discovery.get'
+  | 'status.get'
   | 'workspaces.list'
   | 'workspaces.get'
+  | 'workspaces.create'
+  | 'workspaces.delete'
   | 'exec.run'
   | 'files.list'
   | 'files.read'
   | 'files.write'
+  | 'files.delete'
+  | 'files.mkdir'
   | 'serve.start'
+  | 'serve.list'
   | 'serve.stop'
-  | 'audit.list';
+  | 'serve.stopAll'
+  | 'audit.list'
+  | 'tokens.list'
+  | 'tokens.create'
+  | 'tokens.revoke'
+  | 'peers.list'
+  | 'peers.invite'
+  | 'peers.accept'
+  | 'peers.reject'
+  | 'peers.revoke';
 
 export interface CallServiceResult {
   ok: boolean;
@@ -18,29 +35,175 @@ export interface CallServiceResult {
   error?: string;
 }
 
-const OPERATION_MAP: Record<string, { method: string; path: (args: Record<string, unknown>) => string }> = {
-  'workspaces.list': { method: 'GET', path: () => '/workspaces' },
-  'workspaces.get': {
-    method: 'GET',
-    path: (a) => `/workspaces/${encodeURIComponent(String(a.id ?? ''))}`,
-  },
-  'exec.run': { method: 'POST', path: () => '/exec' },
-  'files.list': {
-    method: 'GET',
-    path: (a) => `/files?path=${encodeURIComponent(String(a.path ?? ''))}`,
-  },
+interface OperationDef {
+  method: string;
+  path: (args: Record<string, unknown>) => string;
+  // When true, args are sent as query params (GET/DELETE) instead of a body.
+  query?: boolean;
+}
+
+function wsId(a: Record<string, unknown>): string {
+  return encodeURIComponent(String(a.id ?? a.workspaceId ?? ''));
+}
+
+function qs(params: Record<string, unknown>): string {
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null) continue;
+    parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+  }
+  return parts.length > 0 ? `?${parts.join('&')}` : '';
+}
+
+const OPERATION_MAP: Record<string, OperationDef> = {
+  'health.check': { method: 'GET', path: () => '/v1/health' },
+  'discovery.get': { method: 'GET', path: () => '/.well-known/workbench-host' },
+  'status.get': { method: 'GET', path: () => '/v1/status' },
+
+  'workspaces.list': { method: 'GET', path: () => '/v1/workspaces' },
+  'workspaces.get': { method: 'GET', path: (a) => `/v1/workspaces/${wsId(a)}` },
+  'workspaces.create': { method: 'POST', path: () => '/v1/workspaces' },
+  'workspaces.delete': { method: 'DELETE', path: (a) => `/v1/workspaces/${wsId(a)}` },
+
+  'exec.run': { method: 'POST', path: (a) => `/v1/workspaces/${wsId(a)}/exec` },
+
+  'files.list': { method: 'POST', path: (a) => `/v1/workspaces/${wsId(a)}/files/list` },
   'files.read': {
     method: 'GET',
-    path: (a) => `/files/read?path=${encodeURIComponent(String(a.path ?? ''))}`,
+    path: (a) => `/v1/workspaces/${wsId(a)}/files${qs({ path: a.path, encoding: a.encoding })}`,
   },
-  'files.write': { method: 'POST', path: () => '/files/write' },
-  'serve.start': { method: 'POST', path: () => '/serve/start' },
-  'serve.stop': { method: 'POST', path: () => '/serve/stop' },
-  'audit.list': { method: 'GET', path: () => '/audit' },
+  'files.write': { method: 'POST', path: (a) => `/v1/workspaces/${wsId(a)}/files` },
+  'files.delete': {
+    method: 'DELETE',
+    path: (a) => `/v1/workspaces/${wsId(a)}/files${qs({ path: a.path, recursive: a.recursive })}`,
+  },
+  'files.mkdir': { method: 'POST', path: (a) => `/v1/workspaces/${wsId(a)}/files/mkdir` },
+
+  'serve.start': { method: 'POST', path: (a) => `/v1/workspaces/${wsId(a)}/serve` },
+  'serve.list': { method: 'GET', path: (a) => `/v1/workspaces/${wsId(a)}/serve` },
+  'serve.stop': {
+    method: 'DELETE',
+    path: (a) =>
+      `/v1/workspaces/${wsId(a)}/serve/${encodeURIComponent(String(a.serveId ?? ''))}`,
+  },
+  'serve.stopAll': { method: 'DELETE', path: (a) => `/v1/workspaces/${wsId(a)}/serve` },
+
+  'audit.list': {
+    method: 'GET',
+    path: (a) =>
+      `/v1/audit${qs({
+        since: a.since,
+        until: a.until,
+        workspaceId: a.workspaceId,
+        op: a.op,
+        tokenId: a.tokenId,
+        source: a.source,
+        limit: a.limit,
+      })}`,
+  },
+
+  'tokens.list': { method: 'GET', path: () => '/v1/tokens' },
+  'tokens.create': { method: 'POST', path: () => '/v1/tokens' },
+  'tokens.revoke': {
+    method: 'DELETE',
+    path: (a) => `/v1/tokens/${encodeURIComponent(String(a.tokenId ?? ''))}`,
+  },
+
+  'peers.list': { method: 'GET', path: () => '/v1/peers' },
+  'peers.invite': { method: 'POST', path: () => '/v1/peers/invitations' },
+  'peers.accept': {
+    method: 'POST',
+    path: (a) => `/v1/peers/${encodeURIComponent(String(a.peerId ?? ''))}/accept`,
+  },
+  'peers.reject': {
+    method: 'POST',
+    path: (a) => `/v1/peers/${encodeURIComponent(String(a.peerId ?? ''))}/reject`,
+  },
+  'peers.revoke': {
+    method: 'DELETE',
+    path: (a) => `/v1/peers/${encodeURIComponent(String(a.peerId ?? ''))}`,
+  },
 };
 
 export function listOperations(): string[] {
   return Object.keys(OPERATION_MAP);
+}
+
+export interface DiscoverResult {
+  ok: boolean;
+  data?: {
+    version?: string;
+    protocolVersion?: string;
+    id?: string;
+    name?: string;
+    owner?: unknown;
+    capabilities?: string[];
+  };
+  error?: string;
+  corsError?: boolean;
+}
+
+/**
+ * GET <baseUrl>/.well-known/workbench-host and return the parsed discovery
+ * document. Does not require the service to declare 'discovery.get' — this is
+ * the bootstrap call used to populate capabilities for a freshly added
+ * service. A network failure that looks like a CORS block is flagged with
+ * corsError: true so the UI can surface the host's allowOrigins requirement.
+ */
+export async function discoverService(baseUrl: string): Promise<DiscoverResult> {
+  try {
+    const base = String(baseUrl || '').replace(/\/+$/, '');
+    if (!base) {
+      return { ok: false, error: 'baseUrl is required' };
+    }
+    const url = base + '/.well-known/workbench-host';
+    let res: Response;
+    try {
+      res = await fetch(url, { method: 'GET' });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      const looksLikeCors = /failed to fetch|networkerror|load failed/i.test(msg);
+      return {
+        ok: false,
+        error: looksLikeCors
+          ? `Could not reach ${url} (blocked by CORS or host unreachable). ` +
+            `Add this page's origin to the host's allowOrigins setting.`
+          : msg,
+        corsError: looksLikeCors,
+      };
+    }
+    const text = await res.text();
+    let parsed: unknown = text;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      /* keep text */
+    }
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: `HTTP ${res.status}: ${typeof parsed === 'string' ? parsed : JSON.stringify(parsed)}`,
+      };
+    }
+    const doc = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>;
+    const capabilities = Array.isArray(doc.capabilities)
+      ? doc.capabilities.filter((c): c is string => typeof c === 'string')
+      : [];
+    return {
+      ok: true,
+      data: {
+        version: typeof doc.version === 'string' ? doc.version : undefined,
+        protocolVersion:
+          typeof doc.protocolVersion === 'string' ? doc.protocolVersion : undefined,
+        id: typeof doc.id === 'string' ? doc.id : undefined,
+        name: typeof doc.name === 'string' ? doc.name : undefined,
+        owner: doc.owner,
+        capabilities,
+      },
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 function resolveToken(service: Service): string | null {
@@ -104,7 +267,7 @@ export async function callService(
     if (token) headers['authorization'] = `Bearer ${token}`;
 
     const init: RequestInit = { method: op.method, headers };
-    if (op.method !== 'GET') {
+    if (op.method !== 'GET' && op.method !== 'DELETE') {
       init.body = JSON.stringify(args ?? {});
     }
 

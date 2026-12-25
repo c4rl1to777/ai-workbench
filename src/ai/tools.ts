@@ -3,7 +3,11 @@ import { SandboxManifestSchema } from '../sandbox/manifest';
 import { registry } from '../sandbox/registry';
 import { queue } from '../sandbox/queue';
 import { serviceRegistry } from '../services/registry';
-import { callService as callServiceOp, listOperations } from '../services/call';
+import {
+  callService as callServiceOp,
+  discoverService,
+  listOperations,
+} from '../services/call';
 
 export interface ToolHandler {
   (args: Record<string, unknown>): Promise<{ ok: boolean; data?: unknown; error?: string }>;
@@ -210,8 +214,19 @@ function isRiskyPermission(perm: string): boolean {
 const RISKY_SERVICE_OPERATIONS = new Set<string>([
   'exec.run',
   'files.write',
+  'files.delete',
+  'files.mkdir',
   'serve.start',
   'serve.stop',
+  'serve.stopAll',
+  'workspaces.create',
+  'workspaces.delete',
+  'tokens.create',
+  'tokens.revoke',
+  'peers.invite',
+  'peers.accept',
+  'peers.reject',
+  'peers.revoke',
 ]);
 
 function isRiskyServiceOperation(op: string): boolean {
@@ -610,7 +625,7 @@ const callServiceHandler: ToolHandler = async (args) => {
       };
     }
 
-    const risky = service.capabilities.filter((c) => isRiskyServiceOperation(c));
+    const risky = isRiskyServiceOperation(operation) ? [operation] : [];
     if (risky.length > 0 && approved !== true) {
       return {
         ok: true,
@@ -632,6 +647,43 @@ const callServiceHandler: ToolHandler = async (args) => {
   }
 };
 
+const discoverServiceHandler: ToolHandler = async (args) => {
+  try {
+    const { id, baseUrl } = (args ?? {}) as { id?: unknown; baseUrl?: unknown };
+    let targetBase = typeof baseUrl === 'string' ? baseUrl : '';
+    let serviceId = typeof id === 'string' ? id : '';
+    if (!targetBase && serviceId) {
+      const service = await serviceRegistry.get(serviceId);
+      if (!service) {
+        return { ok: false, error: 'service not found: ' + serviceId };
+      }
+      targetBase = service.baseUrl;
+    }
+    if (!targetBase) {
+      return { ok: false, error: 'id or baseUrl is required' };
+    }
+    const res = await discoverService(targetBase);
+    if (!res.ok) {
+      return { ok: false, error: res.error, data: { corsError: res.corsError === true } };
+    }
+    const caps = res.data?.capabilities ?? [];
+    if (serviceId) {
+      const service = await serviceRegistry.get(serviceId);
+      if (service) {
+        await serviceRegistry.update(serviceId, {
+          capabilities: caps,
+          protocolVersion: res.data?.protocolVersion ?? service.protocolVersion,
+          status: 'reachable',
+          lastSeenAt: Date.now(),
+        });
+      }
+    }
+    return { ok: true, data: { ...res.data, capabilities: caps } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
 const checkServiceHandler: ToolHandler = async (args) => {
   try {
     const { id } = (args ?? {}) as { id?: unknown };
@@ -645,7 +697,7 @@ const checkServiceHandler: ToolHandler = async (args) => {
     const base = service.baseUrl.replace(/\/+$/, '');
     const started = Date.now();
     try {
-      const res = await fetch(base + '/health', { method: 'GET' });
+      const res = await fetch(base + '/v1/health', { method: 'GET' });
       const latencyMs = Date.now() - started;
       const reachable = res.ok;
       await serviceRegistry.update(id, {
@@ -999,7 +1051,9 @@ export const TOOLS: ToolDef[] = [
           items: { type: 'string' },
           description:
             'Operation names this service supports, e.g. ["workspaces.list", ' +
-            '"exec.run", "files.read"].',
+            '"exec.run", "files.read"]. Known operations: ' +
+            listOperations().join(', ') +
+            '.',
         },
         protocolVersion: { type: 'string' },
         tokenRef: {
@@ -1018,11 +1072,13 @@ export const TOOLS: ToolDef[] = [
       'operation (one of: ' +
       listOperations().join(', ') +
       '). Optional args object is passed as the request body (POST) or query ' +
-      'params (GET). The service must declare the operation in its ' +
-      'capabilities. Risky operations (exec.run, files.write, serve.start, ' +
-      'serve.stop) require approved: true — otherwise returns ' +
-      '{ requiresConfirmation: true, ... } WITHOUT making a network request. ' +
-      'Returns { ok, data, error }.',
+      'params (GET/DELETE). The service must declare the operation in its ' +
+      'capabilities. Risky operations (exec.run, files.write, files.delete, ' +
+      'files.mkdir, serve.start, serve.stop, serve.stopAll, workspaces.create, ' +
+      'workspaces.delete, tokens.create, tokens.revoke, peers.invite, ' +
+      'peers.accept, peers.reject, peers.revoke) require approved: true — ' +
+      'otherwise returns { requiresConfirmation: true, ... } WITHOUT making a ' +
+      'network request. Returns { ok, data, error }.',
     parameters: {
       type: 'object',
       properties: {
@@ -1048,9 +1104,31 @@ export const TOOLS: ToolDef[] = [
     handler: callServiceHandler,
   },
   {
+    name: 'discoverService',
+    description:
+      'GET <baseUrl>/.well-known/workbench-host and return the discovery ' +
+      'document (version, protocolVersion, id, name, owner, capabilities). ' +
+      'Pass id (a registered service) or baseUrl. When id is given, the ' +
+      'service record is updated with the discovered capabilities, ' +
+      'protocolVersion, status "reachable" and lastSeenAt. Use this to ' +
+      'bootstrap a newly added service before calling its operations.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Registered service id to discover.' },
+        baseUrl: {
+          type: 'string',
+          description: 'Base URL to probe, e.g. "http://localhost:7777".',
+        },
+      },
+      required: [],
+    },
+    handler: discoverServiceHandler,
+  },
+  {
     name: 'checkService',
     description:
-      'Probe a service for reachability by GETting <baseUrl>/health. Updates ' +
+      'Probe a service for reachability by GETting <baseUrl>/v1/health. Updates ' +
       'the service status to "reachable" or "unreachable" and lastSeenAt. ' +
       'Returns { id, reachable, httpStatus, latencyMs, status }.',
     parameters: {

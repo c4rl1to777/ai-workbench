@@ -4,6 +4,7 @@ import { runTool } from '../ai/tools';
 import { SandboxPreview } from './sandbox-preview';
 import { registry } from '../sandbox/registry';
 import { serviceRegistry } from '../services/registry';
+import { discoverService } from '../services/call';
 import type { SandboxManifest } from '../sandbox/manifest';
 import type { ChatMessage, ChatRecord, ChatToolCall } from '../shared/types';
 import type { Service } from '../services/types';
@@ -102,6 +103,7 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
   const [tokens, setTokens] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [corsHint, setCorsHint] = useState<string | null>(null);
 
   const refresh = async () => {
     try {
@@ -120,8 +122,59 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
   const onCheck = async (id: string) => {
     setBusy(id);
     setError(null);
+    setCorsHint(null);
     try {
-      await runTool('checkService', { id });
+      const res = await runTool('checkService', { id });
+      const data = (res as { data?: { reachable?: boolean; error?: string } })
+        ?.data;
+      if (data && data.reachable === false) {
+        const msg = data.error || '';
+        if (/failed to fetch|networkerror|load failed/i.test(msg)) {
+          setCorsHint(
+            `Could not reach the host from this page. Add this origin ` +
+              `(${window.location.origin}) to the host's allowOrigins setting ` +
+              `(aiwb-host config set allowOrigins <origin>).`,
+          );
+        }
+      }
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onDiscover = async (id: string) => {
+    setBusy(id);
+    setError(null);
+    setCorsHint(null);
+    try {
+      const service = await serviceRegistry.get(id);
+      if (!service) {
+        setError('service not found: ' + id);
+        return;
+      }
+      const res = await discoverService(service.baseUrl);
+      if (!res.ok) {
+        if (res.corsError) {
+          setCorsHint(
+            `Discovery of ${service.baseUrl} was blocked (CORS or host ` +
+              `unreachable). Add this origin (${window.location.origin}) to ` +
+              `the host's allowOrigins setting, then retry.`,
+          );
+        } else {
+          setError(res.error || 'discovery failed');
+        }
+        return;
+      }
+      const caps = res.data?.capabilities ?? [];
+      await serviceRegistry.update(id, {
+        capabilities: caps,
+        protocolVersion: res.data?.protocolVersion ?? service.protocolVersion,
+        status: 'reachable',
+        lastSeenAt: Date.now(),
+      });
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -171,6 +224,7 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
         </button>
       </header>
       {error && <div class="services-error">{error}</div>}
+      {corsHint && <div class="services-cors-hint">{corsHint}</div>}
       <ul class="services-list">
         {services.map((s) => (
           <li key={s.id} class="services-item">
@@ -192,6 +246,14 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
               </span>
             </div>
             <div class="services-item-actions">
+              <button
+                type="button"
+                onClick={() => void onDiscover(s.id)}
+                disabled={busy === s.id}
+                title="GET /.well-known/workbench-host and populate capabilities"
+              >
+                Discover
+              </button>
               <button
                 type="button"
                 onClick={() => void onCheck(s.id)}

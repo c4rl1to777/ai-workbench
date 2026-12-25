@@ -1427,6 +1427,17 @@ body.resizing * {
   border-radius: var(--radius-sm);
 }
 
+.services-cors-hint {
+  margin: var(--space-1) var(--space-2);
+  padding: var(--space-1);
+  color: var(--amber);
+  font-size: 12px;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid var(--amber);
+  border-radius: var(--radius-sm);
+  line-height: 1.4;
+}
+
 .services-list {
   list-style: none;
   margin: 0;

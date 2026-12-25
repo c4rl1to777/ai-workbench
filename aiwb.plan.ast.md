@@ -119,10 +119,10 @@
 
 ### GLOBAL {state-global-0001}
 > current_phase: aiwb-phase-0007
-> ai_focus: "Service registry round 5: Playwright E2E — full vertical slice"
+> ai_focus: "Service registry round 5: Match services to work with aiwb-host service at port 7777"
 > iteration_goal: "Add a Service registry:"
-> iteration_instructions: "ROUND 5 of Service integration. (1) Services drawer UI — list services from serviceRegistry, show status/lastSeenAt, buttons for checkService, remove, and a token input wired to serviceRegistry.setToken; (2) expose ctx.service.call in the sandbox worker runtime, enforcing net:service:<id> permission and delegating to services/call.ts; (3) tests for callService capability gating (undeclared operation rejected before fetch, risky op requires approved:true, missing token rejected) and for isServicePermission/servicePermissionId."
-> context_files: [aiwb-file-0018, aiwb-file-0017, aiwb-file-0016, aiwb-file-0005, aiwb-file-0013, aiwb-file-0028, aiwb-file-0006, aiwb-file-0076, aiwb-file-0077, aiwb-file-0083, aiwb-file-0072, aiwb-file-0019, duckeng-file-0002, aiwb-file-0070, aiwb-file-0022, aiwb-file-0040, aiwb-file-0046, aiwb-file-0020, aiwb-file-0012, aiwb-file-0023, aiwb-file-0050, aiwb-file-0008, aiwb-file-0009, aiwb-file-0010, aiwb-file-0011, aiwb-file-0063]
+> iteration_instructions: "Add a \"discover\" helper that GETs /.well-known/workbench-host and auto-populates capabilities, and surface the host's allowOrigins requirement in the Services drawer when a call fails with a CORS error, from the localhost:7777 aiwb-host service"
+> context_files: [aiwb-file-0018, aiwb-file-0017, aiwb-file-0016, aiwb-file-0005, aiwb-file-0013, aiwb-file-0028, aiwb-file-0006, aiwb-file-0076, aiwb-file-0077, aiwb-file-0083, aiwb-file-0072, aiwb-file-0019, duckeng-file-0002, aiwb-file-0070, aiwb-file-0022, aiwb-file-0040, aiwb-file-0046, aiwb-file-0020, aiwb-file-0012, aiwb-file-0023, aiwb-file-0050, aiwb-file-0008, aiwb-file-0009, aiwb-file-0010, aiwb-file-0011, aiwb-file-0063, aiwb-file-0085]
 > last_build_id: ""
 > last_build_status: success
 
@@ -1041,6 +1041,13 @@
 ### aiwb-file-0084 {aiwb-file-0084}
 > type: file
 > path: src/services/call.test.ts
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0085 {aiwb-file-0085}
+> type: file
+> path: /tmp/aiwb-host-src.txt
 > role: target
 > include: full
 > status: active

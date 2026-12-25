@@ -70,9 +70,14 @@ separate from sandboxes: a sandbox runs JS in a worker, a service is a remote
 (or local) HTTP server you talk to via fetch.
 
 Operations (the capability names a service may declare):
-  workspaces.list, workspaces.get, exec.run,
-  files.list, files.read, files.write,
-  serve.start, serve.stop, audit.list
+  health.check, discovery.get, status.get,
+  workspaces.list, workspaces.get, workspaces.create, workspaces.delete,
+  exec.run,
+  files.list, files.read, files.write, files.delete, files.mkdir,
+  serve.start, serve.list, serve.stop, serve.stopAll,
+  audit.list,
+  tokens.list, tokens.create, tokens.revoke,
+  peers.list, peers.invite, peers.accept, peers.reject, peers.revoke
 
 Tools:
 - listServices() → registered services with id, baseUrl, capabilities, status
@@ -81,7 +86,7 @@ Tools:
 - callService({ id, operation, args }) → invoke an operation. The service
   must declare the operation in its capabilities, otherwise the call is
   rejected before any network request.
-- checkService({ id }) → GET <baseUrl>/health, updates status + lastSeenAt.
+- checkService({ id }) → GET <baseUrl>/v1/health, updates status + lastSeenAt.
 
 Rules:
 - Never invent a service id — call listServices first.
@@ -91,7 +96,10 @@ Rules:
   service or ask the user to install one with the right capabilities.
 - Services are user-configured endpoints. Do not install a service without
   the user asking for it.
-- Risky operations (exec.run, files.write, serve.start, serve.stop) return
+- Risky operations (exec.run, files.write, files.delete, files.mkdir,
+  serve.start, serve.stop, serve.stopAll, workspaces.create,
+  workspaces.delete, tokens.create, tokens.revoke, peers.invite,
+  peers.accept, peers.reject, peers.revoke) return
   { requiresConfirmation: true } on the first call. STOP and wait for the
   user's next message; do NOT retry the same call in the same turn.
 - A sandbox may declare "net:service:<id>" to call a specific service from
@@ -127,8 +135,11 @@ B. Task execution. enqueueTask may return similar when the sandbox uses
    Wait for "approved" / "denied".
 
 C. Service operation. callService may return similar when the operation is
-   risky (exec.run, files.write, serve.start, serve.stop) — the user is
-   confirming the specific remote call. Wait for "approved" / "denied".
+   risky (exec.run, files.write, files.delete, files.mkdir, serve.start,
+   serve.stop, serve.stopAll, workspaces.create, workspaces.delete,
+   tokens.create, tokens.revoke, peers.invite, peers.accept, peers.reject,
+   peers.revoke) — the user is confirming the specific remote call. Wait for
+   "approved" / "denied".
 
 ## On duplicate_suspect
 createSandbox may return:
