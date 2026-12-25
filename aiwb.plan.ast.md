@@ -119,86 +119,33 @@
 
 ### GLOBAL {state-global-0001}
 > current_phase: aiwb-phase-0007
-> ai_focus: Sandbox reuse
-> iteration_goal: "AI chat reuses existing sandboxes: system prompt lists available sandboxes at chat start, prompt states reuse-first policy, createSandbox warns on duplicate permission+description overlap."
+> ai_focus: "Service registry round 1: Service type + IDB services store + CRUD"
+> iteration_goal: "Add a Service registry: Service type in types.ts, services store in IDB (schema v4), src/services/registry.ts with register/list/get/update/remove. No HTTP yet — data layer only."
 > iteration_instructions: |
-  Sandbox reuse — prefer existing sandboxes over creating new ones.
+  ROUND 1 of Service integration. Data layer only, no fetch/callService yet.
   
-  ## Problem
-  In recent chats, the AI created a new sandbox (e.g. `write-hello-world-2`,
-  `add-local-clock`) for operations that `write-text-file` or other existing
-  sandboxes already cover. The user now has duplicate sandboxes and must
-  manually clean them up.
+    src/services/types.ts (new):
+      Service interface — id, name, description, kind ('host'|'peer'|'external-api'),
+      baseUrl, owner ('self'|'peer'|'third-party'), capabilities string[],
+      protocolVersion?, addedAt, lastSeenAt?, status ('reachable'|'unreachable'|'unchecked'),
+      tokenRef string (index into settings store)
   
-  ## Fix 1: expose the sandbox list in the system prompt
+    src/shared/idb.ts:
+      bump DB_VERSION to v4; add 'services' store keyed by id.
+      Migration: upgrade(db, oldVersion) — if oldVersion < 4, create 'services' store.
   
-  In the code that assembles the system prompt (likely src/ai/bridge.ts or
-  wherever DEFAULT_SYSTEM or similar is defined), prepend a "## Available
-  sandboxes" section that lists every registered sandbox. For each:
+    src/services/registry.ts (new):
+      register(service: Service): Promise<void>
+      list(): Promise<Service[]>
+      get(id): Promise<Service | null>
+      update(id, patch): Promise<Service>
+      remove(id): Promise<void>
   
-    - <id> (v<version>) [<perm1>, <perm2>, ...]
-          <one-line description>
+    src/shared/types.ts: re-export Service type.
   
-  Pull the list from the registry at chat start. Include ids, versions,
-  permissions, and the description prop from the manifest. If there are
-  zero sandboxes, omit the section.
+    No HTTP. No tools yet. No UI yet. Data layer only.
   
-  ## Fix 2: reuse policy in the system prompt
-  
-  Add the following paragraph to the system prompt, right after the sandbox
-  list:
-  
-  ---
-  Prefer reusing an existing sandbox over creating a new one.
-  
-  - Before calling createSandbox, scan "Available sandboxes" above.
-  - If any sandbox has the required permissions and its description matches
-    the operation you're about to perform, reuse it.
-  - Examples of common reusable sandboxes:
-      write-text-file  → any OPFS file write
-      virtual-web-server → serve OPFS files over virtual HTTP
-  - Creating a duplicate sandbox is a bug — the user then has to clean up
-    the Sandbox Explorer.
-  - If you believe a new sandbox is genuinely required (because no existing
-    one covers the operation, or the permissions differ), say so in the
-    chat before authoring it: "I'll create <id> because <reason>."
-  ---
-  
-  ## Fix 3: duplicate-detection warning on createSandbox
-  
-  In src/ai/tools.ts, in the createSandbox tool handler (or right before
-  it dispatches to registry.register), add a lightweight check:
-  
-  - Compute the new manifest's permission set.
-  - If any existing registered sandbox has the SAME permission set AND a
-    description whose Levenshtein-similarity or word-overlap with the new
-    description is above a simple threshold (or if the new sandbox's
-    description literally names an existing sandbox's name), return:
-  
-      {
-        ok: false,
-        error: "duplicate_suspect",
-        suspect: "<existing-id>",
-        message: "This sandbox has the same permissions as '<existing-id>'
-                  (description: '…'). Reuse it, or pass
-                  `params.intentional = true` to proceed anyway."
-      }
-  
-  The AI should then either reuse the existing sandbox or retry with
-  `intentional: true`. This is a safety net, not a hard block.
-  
-  ## Constraints
-  
-  - Do NOT change sandbox registration flow, queue execution, or the
-    permission-approval UI — those are separate rounds.
-  - Do NOT add new dependencies.
-  - Only touch: src/ai/bridge.ts (system prompt assembly), src/ai/tools.ts
-    (createSandbox guard), and src/ai/deepseek.ts if the system prompt
-    lives there.
-  - Emit `## UPDATE {aiwb-file-0018}` (bridge.ts) and
-    `## UPDATE {aiwb-file-0017}` (tools.ts) in your ast-md block.
-  
-  Next free new file id starts at aiwb-file-0073 upwards
+    Constraint: don't touch executor.ts, sw.js, chat.tsx, tools.ts, bridge.ts, seeds.
 > context_files: [aiwb-file-0018, aiwb-file-0017, aiwb-file-0016, aiwb-file-0005, aiwb-file-0013, aiwb-file-0028]
 > last_build_id: ""
 > last_build_status: success

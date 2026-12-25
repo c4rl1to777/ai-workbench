@@ -17,7 +17,11 @@ const SEEDS: Array<{ manifest: SandboxManifest; script: string }> = [
   { manifest: transcriberManifest, script: transcriberScript },
 ];
 
-export function SandboxesPanel() {
+interface SandboxesPanelProps {
+  onClose?: () => void;
+}
+
+export function SandboxesPanel({ onClose }: SandboxesPanelProps = {}) {
   const [items, setItems] = useState<SandboxManifest[]>([]);
   const [selected, setSelected] = useState<SandboxManifest | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -69,6 +73,14 @@ export function SandboxesPanel() {
 
   return (
     <div class="sandboxes-panel">
+      <header class="sandboxes-panel-header">
+        <span>Sandboxes</span>
+        {onClose && (
+          <button type="button" onClick={onClose} aria-label="Close">
+            ×
+          </button>
+        )}
+      </header>
       <div class="sandboxes-toolbar">
         <button type="button" onClick={() => void refresh()}>
           Refresh
