@@ -121,7 +121,75 @@
 > current_phase: aiwb-phase-0007
 > ai_focus: "Service registry round 5: Match services to work with aiwb-host service at port 7777"
 > iteration_goal: "Add a Service registry:"
-> iteration_instructions: "Fix plan for this iteration:                                     1. `src/services/call.ts` — add a `SCOPE_TO_OPERATIONS` map (exec→exec.run, fs:read→files.read, fs:write→files.write/files.delete/files.mkdir, fs:list→files.list, serve→serve.start/serve.list/serve.stop/serve.stopAll, peers→peers.list/peers.invite/peers.accept/peers.reject/peers.revoke) and export `normalizeCapabilities(raw: string[]): string[]` that expands short scope names to dotted operation names and passes through already-dotted names. Also export `isKnownOperation(op)`.                                       2. `src/services/call.ts` — in `discoverService`, run the discovered `capabilities` through `normalizeCapabilities` before returning, and include the raw list as `rawCapabilities` so the UI can show what the host actually advertised.                           3. `src/ai/tools.ts` — `discoverServiceHandler` should store the normalized caps (it already uses `res.data.capabilities`, so this comes for free once step 2 lands); update the `discoverService` tool description to mention normalization.                       4. `src/ai/bridge.ts` — add a short \"Capability names\" note to the Services section of the system prompt: hosts may advertise short scope names (`exec`, `fs:read`) which are normalized to dotted operations on discovery; never hand-edit capabilities.           5. `src/ui/chat.tsx` — `ServicesDrawer.onDiscover` already writes `res.data.capabilities`; add a small hint line under the service when `rawCapabilities` differs from `capabilities` (e.g. \"host advertised: exec, fs:read → normalized to exec.run, files.read\"). 6. After the patch, the user should re-run Discover on `local-7777`, then `callService({id:'local-7777', operation:'workspaces.list'})` (safe, no confirmation) and `exec.run` with `{id:'<ws>', command:'echo', args:['hello world']}` (risky → requiresConfirmation, then approved:true).                                          "
+> iteration_instructions: |
+  Please help analyze and fix/add what it missing, per this chat in the app:
+  
+  ==
+  can you list or create a local host service at localhost:7777 and test with a hello world echo type run?
+  Here's where things stand:
+  
+  **No new service needed**  `local-7777` was already registered, so I reused it.
+  
+  - **Discovery** ? host `DESKTOP-RHOP8UF`, protocol v1, raw scopes `exec, fs:read, fs:write, fs:list, serve, peers` normalized to `exec.run`, `files.read/write/delete/mkdir/list`, `serve.start/list/stop/stopAll`, `peers.list/invite/accept/reject/revoke`.
+  - **Health** ? reachable, HTTP 200, 15ms.
+  
+  **The echo test is waiting on your approval.** `exec.run` is a risky operation, so the call returned `requiresConfirmation: true` and did not execute anything yet. It wants to run:
+  
+  ```
+  echo hello world
+  ```
+  
+  Reply **approved** and I'll fire it off and show you the output. If you'd rather test with something else (e.g. `fs.list` on a directory, which is non-risky and would run immediately), say the word.
+  approved
+  Blocked  and it's not a permissions problem.
+  
+  **What happened:** the echo run went through the approval gate, but the host rejected it:
+  
+  ```
+  404  No route for POST /v1/workspaces//exec
+  ```
+  
+  Note the empty segment: `workspaces//exec`. The host expects a workspace id in the path, and the client didn't supply one. I tried two ways to find a workspace:
+  
+  - `workspaces.list` ? **not declared** by `local-7777` (its capabilities are exec/fs/serve/peers only)
+  - `files.list` with an empty path ? same 404, same empty workspace segment
+  
+  So the service is reachable and healthy, but every path-scoped operation is unusable from here: I have no way to learn a valid workspace id, and the host doesn't expose a listing route to discover one.
+  
+  **To move forward, one of these:**
+  
+  1. **Tell me a workspace id** (or its name/slug) and I'll retry `exec.run` with it  e.g. if the host uses `default`, I can try `{"workspace": "default", "command": "echo hello world"}`.
+  2. **Re-run discovery**  if the host has since added `workspaces.list` to its advertised scopes, `discoverService` would pick it up and I could enumerate properly.
+  3. **Check the host**  it may be a version that requires workspaces to be created first, or one whose routing doesn't match this client's URL shape.
+  
+  Want me to try option 1 with `default` as a guess?
+  can you test with workspace id: smoke
+  Progress  the route exists now.
+  
+  **`workspaceId` is the correct field.** With it, the path resolved and the request reached a real handler. The response changed from `404 not_found` to `401 unauthorized`:
+  
+  ```
+  Missing or invalid bearer token
+  ```
+  
+  So the echo test is now blocked on authentication, not routing. The service record has no `tokenRef` set, so no bearer token is being attached to the request.
+  
+  **To finish the smoke test, I need a token.** Options:
+  
+  1. **Create one**  `local-7777` doesn't declare `tokens.create`, so I can't mint one from here. If you can add that capability (or create a token host-side), I'll call it and use the result.
+  2. **Give me an existing token**  paste it and I'll set it as the service's `tokenRef` (or you can add it in the service settings), then re-run `echo hello world`.
+  3. **Host-side check**  if this host is meant to be open on localhost, the auth requirement may be unintended for loopback.
+  
+  The routing bug from earlier is worth noting too: `workspace` silently produced an empty path segment instead of erroring, which is what made this look like a 404 for two rounds.
+  ==
+  
+  aiwb-host localhost:7777 source included in /tmp/aiwb-host-src.txt
+  
+  ==
+  
+  $ aiwb-host                                                      aiwb-host — AI Workbench Host CLI                                                                                                 Usage:                                                             aiwb-host start                                                  aiwb-host status [--json]                                        aiwb-host token create --scopes <s,s> [--name <name>] [--workspace <id>] [--json]                                                 aiwb-host token list [--json]                                    aiwb-host token revoke <id>                                      aiwb-host workspace create --id <id> [--cpu <n>] [--memMb <n>] [--diskMb <n>] [--json]                                            aiwb-host workspace list [--json]                                aiwb-host peer invite [--name <name>] [--caps <c,c>] [--ttl <sec>] [--json]                                                       aiwb-host peer list [--json]                                     aiwb-host audit tail [-f] [-n <N>] [--json]                      aiwb-host config get [<key>]                                     aiwb-host config set <key> <value>                               aiwb-host install-service                                        aiwb-host uninstall-service                                      aiwb-host --help                                               $ aiwb-host token list                                           ID                    NAME   SCOPES                              tok_cf4af9b5ac5f7e8a  admin  admin                               tok_f8bd2e132416f5ab         exec,fs:read,workspace:smoke        tok_dac98e162bc8b9d4         exec,fs:read,workspace:smoke        $ aiwb-host workspace list                                       ID     CPU  MEM_MB  DISK_MB                                      smoke  1    512     1024                                         $
+  
+  ==
 > context_files: [aiwb-file-0018, aiwb-file-0017, aiwb-file-0016, aiwb-file-0005, aiwb-file-0013, aiwb-file-0028, aiwb-file-0006, aiwb-file-0076, aiwb-file-0077, aiwb-file-0083, aiwb-file-0072, aiwb-file-0019, duckeng-file-0002, aiwb-file-0070, aiwb-file-0022, aiwb-file-0040, aiwb-file-0046, aiwb-file-0020, aiwb-file-0012, aiwb-file-0023, aiwb-file-0050, aiwb-file-0008, aiwb-file-0009, aiwb-file-0010, aiwb-file-0011, aiwb-file-0063, aiwb-file-0085]
 > last_build_id: ""
 > last_build_status: success

@@ -105,10 +105,32 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [corsHint, setCorsHint] = useState<string | null>(null);
+  const [hasToken, setHasToken] = useState<Record<string, boolean>>({});
 
   const refresh = async () => {
     try {
-      setServices(await serviceRegistry.list());
+      const list = await serviceRegistry.list();
+      setServices(list);
+      const store = (globalThis as any).__tokenStore;
+      const next: Record<string, boolean> = {};
+      for (const s of list) {
+        let present = false;
+        if (s.tokenRef && store) {
+          try {
+            if (typeof store.get === 'function') {
+              present = typeof store.get(s.tokenRef) === 'string';
+            } else if (typeof store.getToken === 'function') {
+              present = typeof store.getToken(s.tokenRef) === 'string';
+            } else if (store.tokens && typeof store.tokens === 'object') {
+              present = typeof store.tokens[s.tokenRef] === 'string';
+            }
+          } catch {
+            present = false;
+          }
+        }
+        next[s.id] = present;
+      }
+      setHasToken(next);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -246,6 +268,15 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
                 {s.lastSeenAt
                   ? `last seen ${new Date(s.lastSeenAt).toLocaleTimeString()}`
                   : 'never seen'}
+              </span>
+              <span
+                class={
+                  hasToken[s.id]
+                    ? 'services-token-state services-token-state-set'
+                    : 'services-token-state services-token-state-missing'
+                }
+              >
+                {hasToken[s.id] ? 'token set' : 'no token'}
               </span>
             </div>
             {rawCaps[s.id] &&

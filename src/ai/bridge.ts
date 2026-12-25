@@ -102,6 +102,17 @@ Rules:
   peers.accept, peers.reject, peers.revoke) return
   { requiresConfirmation: true } on the first call. STOP and wait for the
   user's next message; do NOT retry the same call in the same turn.
+- Workspace-scoped operations (exec.run, files.list/read/write/delete/mkdir,
+  serve.start/list/stop/stopAll, workspaces.get/delete) REQUIRE
+  args.workspaceId. The host routes them as /v1/workspaces/<id>/...; without
+  an id the path has an empty segment and the host answers 404. If you don't
+  know a workspace id, call workspaces.list first (only if the service
+  declares it) or ask the user. Never guess an id silently.
+- Auth: the host requires `Authorization: Bearer <token>` on every /v1 route
+  except health, discovery and peer registration. A 401 means the service has
+  no token attached — tell the user to create one with
+  `aiwb-host token create --scopes exec,fs:read --workspace <id>` and set it
+  in the Services drawer. Do not retry the call.
 - A sandbox may declare "net:service:<id>" to call a specific service from
   inside the worker via ctx.service.call(operation, args). The service must
   still declare the operation in its capabilities.

@@ -43,7 +43,13 @@ interface OperationDef {
 }
 
 function wsId(a: Record<string, unknown>): string {
-  return encodeURIComponent(String(a.id ?? a.workspaceId ?? ''));
+  const raw = a.id ?? a.workspaceId ?? a.workspace;
+  if (raw === undefined || raw === null || String(raw).length === 0) {
+    throw new Error(
+      'workspace id is required (pass args.workspaceId, e.g. "smoke")',
+    );
+  }
+  return encodeURIComponent(String(raw));
 }
 
 function qs(params: Record<string, unknown>): string {
@@ -127,6 +133,31 @@ const OPERATION_MAP: Record<string, OperationDef> = {
 
 export function listOperations(): string[] {
   return Object.keys(OPERATION_MAP);
+}
+
+/**
+ * Operations whose URL path embeds a workspace id. Calling one of these
+ * without a workspace id would produce an empty path segment
+ * (`/v1/workspaces//exec`) and a confusing 404 from the host, so callService
+ * rejects them up front instead.
+ */
+export const WORKSPACE_SCOPED_OPERATIONS: ReadonlySet<string> = new Set([
+  'workspaces.get',
+  'workspaces.delete',
+  'exec.run',
+  'files.list',
+  'files.read',
+  'files.write',
+  'files.delete',
+  'files.mkdir',
+  'serve.start',
+  'serve.list',
+  'serve.stop',
+  'serve.stopAll',
+]);
+
+export function requiresWorkspace(operation: string): boolean {
+  return WORKSPACE_SCOPED_OPERATIONS.has(operation);
 }
 
 /**
@@ -307,6 +338,18 @@ export async function callService(
         error: `service '${id}' does not declare capability '${operation}'`,
       };
     }
+    if (requiresWorkspace(operation)) {
+      const ws = args.id ?? args.workspaceId ?? args.workspace;
+      if (ws === undefined || ws === null || String(ws).length === 0) {
+        return {
+          ok: false,
+          error:
+            `operation '${operation}' requires a workspace id — pass ` +
+            'args.workspaceId (e.g. "smoke"). List them with workspaces.list ' +
+            'if the service declares it.',
+        };
+      }
+    }
     if (service.tokenRef && !resolveToken(service)) {
       return {
         ok: false,
@@ -314,7 +357,13 @@ export async function callService(
       };
     }
     const base = service.baseUrl.replace(/\/+$/, '');
-    const url = base + op.path(args);
+    let urlPath: string;
+    try {
+      urlPath = op.path(args);
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    const url = base + urlPath;
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     const token = resolveToken(service);
     if (token) headers['authorization'] = `Bearer ${token}`;
@@ -333,9 +382,30 @@ export async function callService(
       /* keep text */
     }
     if (!res.ok) {
+      const detail =
+        parsed && typeof parsed === 'object'
+          ? (parsed as Record<string, unknown>).detail ??
+            (parsed as Record<string, unknown>).error
+          : undefined;
+      const body = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
+      let hint = '';
+      if (res.status === 401) {
+        hint =
+          ' — the host requires a bearer token. Create one with ' +
+          '`aiwb-host token create --scopes exec,fs:read --workspace <id>` ' +
+          'and set it on this service (Services drawer → Set token).';
+      } else if (res.status === 403) {
+        hint =
+          ' — the token is valid but lacks the required scope for this ' +
+          'operation (or the workspace is not visible to it).';
+      } else if (res.status === 404) {
+        hint =
+          ' — check the workspace id exists (`aiwb-host workspace list`) ' +
+          'and that the service declares this capability.';
+      }
       return {
         ok: false,
-        error: `HTTP ${res.status}: ${typeof parsed === 'string' ? parsed : JSON.stringify(parsed)}`,
+        error: `HTTP ${res.status}${detail ? ` (${String(detail)})` : ''}: ${body}${hint}`,
         data: parsed,
       };
     }

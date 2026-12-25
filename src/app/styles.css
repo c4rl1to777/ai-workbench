@@ -1531,6 +1531,25 @@ body.resizing * {
   background: rgba(239, 68, 68, 0.15);
 }
 
+.services-token-state {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.services-token-state-set {
+  color: var(--green);
+  border-color: var(--green);
+}
+
+.services-token-state-missing {
+  color: var(--amber);
+  border-color: var(--amber);
+}
+
 .services-token-row {
   display: flex;
   gap: var(--space-1);

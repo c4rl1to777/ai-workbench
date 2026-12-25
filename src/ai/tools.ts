@@ -7,6 +7,7 @@ import {
   callService as callServiceOp,
   discoverService,
   listOperations,
+  requiresWorkspace,
 } from '../services/call';
 
 export interface ToolHandler {
@@ -625,6 +626,19 @@ const callServiceHandler: ToolHandler = async (args) => {
       };
     }
 
+    if (
+      requiresWorkspace(operation) &&
+      (payload.id ?? payload.workspaceId ?? payload.workspace) === undefined
+    ) {
+      return {
+        ok: false,
+        error:
+          `operation '${operation}' requires a workspace id — pass ` +
+          'args: { workspaceId: "<id>", ... }. Use workspaces.list first if ' +
+          'the service declares it.',
+      };
+    }
+
     const risky = isRiskyServiceOperation(operation) ? [operation] : [];
     if (risky.length > 0 && approved !== true) {
       return {
@@ -1093,7 +1107,11 @@ export const TOOLS: ToolDef[] = [
         },
         args: {
           type: 'object',
-          description: 'Operation arguments (JSON object). Defaults to {}.',
+          description:
+            'Operation arguments (JSON object). Defaults to {}. Workspace-scoped ' +
+            'operations (exec.run, files.*, serve.*, workspaces.get/delete) ' +
+            'require args.workspaceId, e.g. { "workspaceId": "smoke", ' +
+            '"command": "echo hello world" }.',
         },
         approved: {
           type: 'boolean',
