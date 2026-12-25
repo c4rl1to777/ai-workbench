@@ -289,7 +289,9 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
         exec.run / serve.start take <code>command</code> as the executable
         only plus a separate <code>args</code> array (shell:false). Use{' '}
         <code>{'{ command: "sh", args: ["-c", "..."] }'}</code> for shell
-        features.
+        features. For serve.start the host always assigns the port and passes
+        it as <code>$PORT</code> — the server must bind <code>$PORT</code>,
+        never a literal port (a hardcoded port causes a 504 readiness timeout).
       </div>
       <ul class="services-list">
         {services.map((s) => (

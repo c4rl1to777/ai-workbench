@@ -416,6 +416,16 @@ export async function callService(
           `use { command: "sh", args: ["-c", "..."] }.`,
       };
     }
+    if (operation === 'serve.start' && args.port !== undefined && args.port !== null) {
+      // The host always assigns the port and passes it as $PORT; a
+      // caller-supplied port is ignored. Warn so the caller knows the
+      // server must bind $PORT, not the literal port they passed.
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[service-call] serve.start: ignoring caller-supplied port=${JSON.stringify(args.port)}; ` +
+          `the host assigns the port and passes it as $PORT. The server must bind $PORT.`,
+      );
+    }
     const token = await resolveToken(service);
     if (service.tokenRef && !token) {
       return {
@@ -484,7 +494,21 @@ export async function callService(
           : undefined;
       const body = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
       let hint = '';
-      if (res.status === 401) {
+      if (res.status === 504 && operation === 'serve.start') {
+        const diag =
+          parsed && typeof parsed === 'object'
+            ? ((parsed as Record<string, unknown>).diagnostics as
+                | Record<string, unknown>
+                | undefined)
+            : undefined;
+        const hardcoded = diag?.hardcodedPort;
+        if (typeof hardcoded === 'number') {
+          hint =
+            ` — args hardcode port ${hardcoded} but the host assigned ` +
+            `${String(diag?.port ?? '?')}; the server must bind $PORT ` +
+            `(e.g. sh -c 'exec <cmd> --port "$PORT"').`;
+        }
+      } else if (res.status === 401) {
         hint =
           ' — the host requires a bearer token. Create one with ' +
           '`aiwb-host token create --scopes exec,fs:read --workspace <id>` ' +

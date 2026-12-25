@@ -122,12 +122,19 @@ Rules:
 - A sandbox may declare "net:service:<id>" to call a specific service from
   inside the worker via ctx.service.call(operation, args). The service must
   still declare the operation in its capabilities.
-- serve.start returns { serveId, port, proxyUrl, pid, startedAt }. The server
-  is a child process of the host, bound to 127.0.0.1 on the HOST machine. It
-  is NOT reachable from the user's browser tab unless the host is the same
-  machine AND the port is reachable there. The host's own readiness probe
-  succeeding only proves the server works on the host — it does NOT prove the
-  user can reach it. To check reachability from the browser, call
+- serve.start returns { serveId, port, proxyUrl, pid, startedAt,
+  portAssignedByHost: true }. The host ALWAYS assigns the port and passes it
+  to the child as $PORT; a caller-supplied `port` is ignored (and logged).
+  The server MUST bind $PORT — never a literal port. If args hardcode a port
+  (e.g. ["-m","http.server","9091"]) the child binds 9091 while the host
+  probes its own assigned port, and readiness times out with a 504 whose
+  detail mentions the hardcoded-port mismatch (diagnostics.hardcodedPort).
+  Use e.g. { command: "sh", args: ["-c", "exec python3 -m http.server \\"$PORT\\""] }.
+  The server is a child process of the host, bound to 127.0.0.1 on the HOST
+  machine. It is NOT reachable from the user's browser tab unless the host is
+  the same machine AND the port is reachable there. The host's own readiness
+  probe succeeding only proves the server works on the host — it does NOT
+  prove the user can reach it. To check reachability from the browser, call
   probeServeUrl({ url: "http://localhost:<port>/..." }). If that fails while
   serve.list shows the server alive, the host is on a different machine (or
   bound to loopback) — do NOT tell the user to use localhost. Instead call

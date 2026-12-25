@@ -642,6 +642,21 @@ const callServiceHandler: ToolHandler = async (args) => {
       };
     }
 
+    if (
+      (operation === 'exec.run' || operation === 'serve.start') &&
+      typeof payload.command === 'string' &&
+      /\s/.test(payload.command.trim())
+    ) {
+      return {
+        ok: false,
+        error:
+          `'${operation}' takes command as the executable ONLY (shell:false). ` +
+          `Got command "${payload.command}" containing whitespace — split it: ` +
+          `{ command: "echo", args: ["hello", "world"] }. For shell features ` +
+          `use { command: "sh", args: ["-c", "..."] }.`,
+      };
+    }
+
     const risky = isRiskyServiceOperation(operation) ? [operation] : [];
     if (risky.length > 0 && approved !== true) {
       return {
@@ -1173,7 +1188,16 @@ export const TOOLS: ToolDef[] = [
             'exec.run and serve.start, `command` is the executable ONLY and ' +
             'arguments go in the separate `args` array — the host spawns with ' +
             'shell:false, so "echo hello world" as command fails with ENOENT. ' +
-            'For shell features use { "command": "sh", "args": ["-c", "..."] }.',
+            'For shell features use { "command": "sh", "args": ["-c", "..."] }. ' +
+            'IMPORTANT for serve.start: the host ALWAYS assigns the port and ' +
+            'passes it to the child as $PORT. A caller-supplied `port` is ' +
+            'ignored (and logged). The server MUST bind $PORT — never a literal ' +
+            'port. If args hardcode a port (e.g. ["-m","http.server","9091"]) ' +
+            'the child binds 9091 while the host probes its own assigned port, ' +
+            'and readiness times out with a 504 whose detail mentions the ' +
+            'hardcoded-port mismatch. Use e.g. ' +
+            '{ "command": "sh", "args": ["-c", "exec python3 -m http.server \\"$PORT\\""] }. ' +
+            'The 201 response includes portAssignedByHost: true.',
         },
         approved: {
           type: 'boolean',
@@ -1282,7 +1306,9 @@ export const TOOLS: ToolDef[] = [
       'then GETs the proxy URL with the service token attached. Use this when ' +
       'probeServeUrl("http://localhost:<port>/") fails with "Failed to fetch" ' +
       'while serve.list shows the server alive. Requires the service to declare ' +
-      'serve.list and a token with the serve or fs:read scope.',
+      'serve.list and a token with the serve or fs:read scope. NOTE: the port ' +
+      'must be the host-assigned port returned by serve.start (portAssignedByHost: ' +
+      'true) — not a literal port you asked the server to bind.',
     parameters: {
       type: 'object',
       properties: {
