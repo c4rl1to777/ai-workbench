@@ -542,11 +542,11 @@ export async function callService(
         error: `unknown operation: ${operation} (known: ${listOperations().join(', ')})`,
       };
     }
-    if (isProvisioner) {
-      // Provisioner operations are self-describing via PROVISIONER_OPERATION_MAP.
-      // The .well-known capabilities list is advisory (verbs like 'provision',
-      // 'images') — operation ids are 'provisionInstance', 'listImages', etc.
-      // Skip the name-match check; dispatch through PROVISIONER_OPERATION_MAP.
+    if (service.kind === 'provisioner' || service.kind === 'provisioned-host') {
+      // Self-describing via operation map. Provisioner caps are short verbs
+      // ('provision','exec','fs'), provisioned-host caps are short verbs from
+      // hostInfo ('exec','fs'). Operation ids are dotted/different — exact
+      // string match doesn't work. Skip.
     } else if (!service.capabilities.includes(operation)) {
       return {
         ok: false,

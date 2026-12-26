@@ -907,7 +907,11 @@ const callServiceHandler: ToolHandler = async (args) => {
     if (!service) {
       return { ok: false, error: 'service not found: ' + id };
     }
-    if (service.kind !== 'provisioner' && !service.capabilities.includes(operation)) {
+    if (
+      service.kind !== 'provisioner' &&
+      service.kind !== 'provisioned-host' &&
+      !service.capabilities.includes(operation)
+    ) {
       return {
         ok: false,
         error: `service '${id}' does not declare capability '${operation}'`,

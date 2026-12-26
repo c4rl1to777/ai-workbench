@@ -115,110 +115,63 @@
 
 ### GLOBAL {state-global-0001}
 > current_phase: aiwb-phase-0008
-> ai_focus: Fix provisionHost to accept 'running' + call.ts arg-key fallback
-> iteration_goal: provisionHost poll accepts both 'ready' and 'running' as success. call.ts uses args.instanceId ?? args.id for instance path building. Container-exists-but-timed-out case is fixed; the real LXC flow provisions end-to-end.
+> ai_focus: "Wire installer into register.sh — per-instance ws:// endpoint"
+> iteration_goal: "register.sh runs install-aiwb-host.sh inside the new container, captures JSON output, sets endpoint.wss to real per-container ws:// URL. provisioner.mjs preserves that in state. provisionHost on workbench registers with real endpoint."
 > iteration_instructions: |
-  FIX ROUND. Two critical bugs from live LXC provisioner test.
+  FIX ROUND. Wire scripts/install-aiwb-host.sh into the LXC provisioner's
+  register.sh, replacing the fixed config.wssEndpoint with the per-instance
+  endpoint the installer emits.
   
-  State file evidence (state/instances.json):
-    - inst-eb103ffaca56: status='running', token='tok-203cf3f3c7904fae82289f6c',
-      IP 10.30.220.235, hostInfo complete, tokenDelivered=true, no failureReason
-    - lxc ls confirms: aiwb-e04abaf6 RUNNING at 10.30.220.235
-    - Container IS running. provisionHost timed out at 180s.
+  install-aiwb-host.sh (new file in repo): idempotent, non-interactive,
+  runs inside the LXC container, emits JSON on last stdout line:
+    { hostId, ip, port, token, baseUrl }
+  where baseUrl is "ws://<container-ip>:7777/ws".
   
-  === BUG A (blocking): provisionHost polls for 'ready', LXC returns 'running'
+  register.sh (scripts/lxc/register.sh) currently:
+    1. lxc launch <image> <name>
+    2. wait for status=running
+    3. echo { status: "running", name, imageId, ... }
   
-  In tools.ts provisionHost handler, the poll loop:
+  Must additionally (after step 2):
+    4. lxc file push scripts/install-aiwb-host.sh <name>/root/install-aiwb-host.sh
+    5. installJson=$(lxc exec <name> -- bash -c \
+         'AIWB_HOST_PORT=7777 bash /root/install-aiwb-host.sh' 2>&1 | tail -1)
+    6. Parse installJson → extract hostId, ip, port, token, baseUrl
+    7. In the returned record, set:
+         endpoint.wss   = baseUrl          (real per-instance ws:// URL)
+         token          = token            (workbench token from installer)
+         hostInfo.hostId    = hostId
+         hostInfo.ip        = ip
+         hostInfo.displayName = <name>
+         hostInfo.capabilities = ["exec", "fs"]  (from aiwb-host defaults)
   
-    if (data.status === 'ready') { /* done, capture token/endpoint/hostInfo */ }
-    if (data.status === 'failed') { /* error */ }
-    // else keep polling
+  provisioner.mjs's getInstance handler — verify:
+    - It preserves these fields in the state file record (doesn't overwrite
+      endpoint.wss or token with config.wssEndpoint)
+    - Token is still one-shot delivered on first ready response
+    - Subsequent getInstance returns the record with token: null (or absent)
   
-  Mock provisioner transitions provisioning -> ready.
-  LXC provisioner transitions provisioning -> running.
-  
-  So for LXC, provisionHost polls 180s, sees 'running' each time, ignores
-  it (because it's not 'ready'), and times out. The token (delivered once
-  on the first 'running' poll) is lost.
-  
-  FIX: change the ready check to accept both:
-  
-    if (data.status === 'ready' || data.status === 'running') {
-      // success — capture token/endpoint/hostInfo, register service
-    }
-  
-  Also check — after state becomes 'running', the token may have been
-  delivered on this response OR a previous one. If the record already has
-  tokenDelivered:true (from a previous poll in the same loop that we
-  missed?), retry with a token capture ONCE more. The mock's one-shot
-  semantics mean:
-    - 1st response after ready: has token
-    - 2nd response after ready: no token
-    Since we now recognize 'running' as ready, the FIRST 'running' response
-    IS where the token appears. We just need to accept that status.
-  
-  === BUG B (blocking): call.ts getInstance/destroyInstance arg key mismatch
-  
-  Trace shows:
-    callService('lxc-provisioner', 'getInstance', { instanceId: 'inst-eb103…' })
-    → HTTP 404: /v1/instances/   (empty id)
-  
-  But provisionHost internally:
-    callService('lxc-provisioner', 'getInstance', { id: instanceId })
-    → GET /v1/instances/inst-eb103…  → 200
-  
-  So the tool call uses `instanceId` key but call.ts's path builder
-  looks for `id`. FIX:
-  
-  In src/services/call.ts, find the provisioner operation path builders.
-  For getInstance and destroyInstance (and any /v1/instances/{id} path),
-  use:
-    const iid = args.instanceId ?? args.id;
-    // path: `/v1/instances/${iid}`
-  
-  For provisionInstance → POST /v1/instances (no id in path)
-  For listImages → GET /v1/images (no id in path)
-  For any new operations (exec, start, stop, etc.) that take an instance
-  id — same treatment: `args.instanceId ?? args.id`.
-  
-  === OPTIONAL (do if trivial, otherwise skip):
-  
-  C) Add more provisioner operations matching what call.ts advertises.
-     Check scripts/provisioner.mjs for actual routes:
-     - Does it support GET /v1/instances (list)?  → add operation 'listInstances'
-     - Does it support POST /v1/instances/{id}/actions/exec?  → add 'execInstance'
-     - Does it support start/stop/suspend/resume/snapshot/restore?
-     If yes, add them to PROVISIONER_OPERATIONS with matching paths.
-  
-  D) Handle register.sh timeout in provisioner.mjs gracefully.
-     From state file: inst-20cac8b2fc1c shows status='running' but
-     failureReason='register timed out after 120000ms'. The container IS
-     running. So the failure is "register.sh didn't finish in time" not
-     "container doesn't exist".
-     - Bump scriptTimeoutMs in provisioner.lxc.config.json to 300000 (5 min)
-     - OR catch register timeout in provisioner.mjs and check status.sh — if
-       running, mark the record as ready (not failed) despite the timeout
-  
-  VERIFY AFTER FIX:
-  
-    1. Retry from chat: "provision an LXC container using the lxc-provisioner"
-       → cost gate appears → approve
-       → poll should reach 'running' and provisionHost should complete
-       → new service prov-inst-xxx appears in Services panel with token stored
-       → lxc ls confirms container created
-  
-    2. If the current orphan container exists (aiwb-e04abaf6 with tok-203cf3f3):
-       destroy it first via `callService('lxc-provisioner', 'destroyInstance',
-       { instanceId: 'inst-eb103ffaca56' })` — or from terminal:
-       `lxc delete aiwb-e04abaf6 --force` — then retry provisionHost fresh.
+  Note: aiwb-host's workbench token DOES NOT use one-shot semantics —
+    provisioner hands it off to the workbench once on ready; subsequent
+    getInstance must NOT re-deliver it (same one-shot rule).
   
   CONSTRAINTS:
-    - Patch src/ai/tools.ts (provisionHost poll loop)
-    - Patch src/services/call.ts (arg key fallback)
-    - Optionally: provisioner.lxc.config.json (timeout), scripts/provisioner.mjs
-    - Do NOT touch mock-*.mjs, wss.ts, tests
-    - Keep both 'ready' and 'running' accepted so mock tests still pass
-> context_files: [aiwb-file-0037, aiwb-file-0083, aiwb-file-0076, aiwb-file-0089, aiwb-file-0090]
+    - Only touch: scripts/lxc/register.sh, scripts/provisioner.mjs, scripts/install-aiwb-host.sh (if the WS probe is being added)
+    - Do NOT touch: mock-provisioner.mjs, mock-host.mjs, mock-wss.mjs
+    - Tests in scripts/test-services.mjs should still pass — mock provisioner
+      uses mock-wss, not the installer
+  
+  Fallback path (keep):
+    - If AIWB_HOST_INSTALL=0 (env var) OR installer not present → use
+      config.wssEndpoint (mock-wss) as before. This is what tests hit.
+  
+  VERIFY AFTER FIX:
+    - Fresh LXC container → register.sh produces endpoint.wss = 
+      "ws://<container-ip>:7777/ws" (real container IP)
+    - provisionHost → service registered with real endpoint
+    - callService('prov-inst-xxx', 'exec.run', { workspaceId, command: 'uname', args: ['-a'] })
+      → real output from LXC container (Linux ... aarch64)
+> context_files: [aiwb-file-0089, aiwb-file-0090, aiwb-file-0091, duckeng-file-0003]
 > last_build_id: ""
 > last_build_status: success
 
@@ -621,6 +574,30 @@
 > description: "TODO: describe files.tsx"
 > path: src/ui/files.tsx
 > role: target
+> include: full
+> status: active
+
+##### duckeng-file-0003 {duckeng-file-0003}
+> type: file
+> description: "TODO: describe install-aiwb-host.sh"
+> path: scripts/install-aiwb-host.sh
+> role: input
+> include: full
+> status: active
+
+##### duckeng-file-0004 {duckeng-file-0004}
+> type: file
+> description: "TODO: describe install-aiwb-host.sh"
+> path: scripts/install-aiwb-host.sh
+> role: input
+> include: full
+> status: active
+
+##### duckeng-file-0005 {duckeng-file-0005}
+> type: file
+> description: "TODO: describe install-aiwb-host.sh"
+> path: scripts/install-aiwb-host.sh
+> role: input
 > include: full
 > status: active
 

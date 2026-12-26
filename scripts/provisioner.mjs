@@ -242,6 +242,8 @@ async function hGetInstance(id) {
     if (rec.status === 'ready' || rec.status === 'running') {
 	out.endpoint = rec.endpoint;
 	out.hostInfo = rec.hostInfo;
+	// One-shot token delivery: hand the workbench token off exactly once,
+	// then never re-deliver it on subsequent getInstance calls.
 	if (!rec.tokenDelivered) { out.token = rec.token; rec.tokenDelivered = true; saveState(); }
     }
     if (rec.failureReason) out.failureReason = rec.failureReason;

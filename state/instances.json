@@ -308,7 +308,7 @@
   },
   "inst-4597d8726185": {
     "id": "inst-4597d8726185",
-    "status": "running",
+    "status": "destroyed",
     "createdAt": 1798310270824,
     "imageId": "ubuntu-24.04",
     "size": "small",
@@ -326,6 +326,50 @@
         "fs"
       ],
       "ip": "10.30.220.126"
+    }
+  },
+  "inst-2a0562ad9c3e": {
+    "id": "inst-2a0562ad9c3e",
+    "status": "running",
+    "createdAt": 1798322678218,
+    "imageId": "ubuntu:24.04",
+    "size": "small",
+    "name": "aiwb-337c8122",
+    "tokenDelivered": false,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "hostInfo": {
+      "hostId": "lxc-aiwb-337c8122",
+      "displayName": "aiwb-337c8122",
+      "capabilities": [
+        "exec",
+        "fs"
+      ],
+      "ip": "10.30.220.94"
+    },
+    "token": "tok-b3f4a016e1f4"
+  },
+  "inst-b8a0fbb07e0e": {
+    "id": "inst-b8a0fbb07e0e",
+    "status": "running",
+    "createdAt": 1798322740649,
+    "imageId": "ubuntu:24.04",
+    "size": "small",
+    "name": "aiwb-337c8122",
+    "tokenDelivered": true,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "Error: Failed deleting instance \"aiwb-337c8122\" in project \"default\": Failed creating instance delete operation: Instance is busy running a \"start\" operation\nLaunching aiwb-337c8122\nError: Failed instance creation: Instance \"aiwb-337c8122\" already exists",
+    "hostInfo": {
+      "hostId": "lxc-aiwb-337c8122",
+      "displayName": "aiwb-337c8122",
+      "capabilities": [
+        "exec",
+        "fs"
+      ],
+      "ip": null
     }
   }
 }
