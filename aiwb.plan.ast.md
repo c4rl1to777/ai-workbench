@@ -71,20 +71,16 @@
 > updated_at: 2026-12-20
 
 ### NOW {aiwb-window-now}
-> description: Phase 0 foundations — a runnable skeleton with stable boundaries.
+> description: "Phase 0008 round 1 — wss:// transport adapter for callService"
 > type: sprint-window
 > status: active
-> goal: |
-  A Vite + TS app boots, registers a Service Worker, loads an Executor
-  Worker via Comlink, and round-trips a typed ping through BroadcastChannel.
-  Shared type contracts, IDB schema, and the sandbox manifest schema exist.
-  No features yet — only the skeleton and its contracts.
+> goal: "callService dispatches http:// and wss:// through the same interface; mock-wss covers the workbench-host protocol over WebSocket; tests pass."
 > tasks: [aiwb-task-0001, aiwb-task-0002, aiwb-task-0003, aiwb-task-0004, aiwb-task-0005]
 > unblocks: [aiwb-phase-0001]
 > owner: human+ai
 
 ### NEXT {aiwb-window-next}
-> description: Phase 1 + 2 — real files in OPFS + local mount + sandbox registry.
+> description: Phase 0008 round 2-3 — provisioner discovery + provisionHost/destroyHost tools + cost gate
 > type: sprint-window
 > status: queued
 > tasks: ""
@@ -118,152 +114,41 @@
 > type: state
 
 ### GLOBAL {state-global-0001}
-> current_phase: aiwb-phase-0007
-> ai_focus: Help get service / localhost port probe to work for AI / tools
-> iteration_goal: Get browser port probe to work for AI chat
+> current_phase: aiwb-phase-0008
+> ai_focus: Fix wss streaming test failure (17/18 in test-services.mjs)
+> iteration_goal: Make 'wss streaming concatenated' pass. Diagnose mock-vs-client-vs-test — the chunk frames may not be emitted by mock or accumulated by client.
 > iteration_instructions: |
-  Please see the following chat from the app - it seems the AI needs to use the proxy, but me/end-user should use the direct link.
+  FIX ROUND. One test failing in scripts/test-services.mjs:
   
-  How can we make the AI aware of this please? 
+    FAIL  wss streaming concatenated
+    17/18 passed
   
-  Also, it would be nice to auto-expand links in the chat
+  All other tests pass (8 http + 6 wss unary + error paths). Only the
+  streaming case fails.
   
-  ==
+  Diagnose and fix:
+    1. Read the failing test case ('wss streaming concatenated').
+       What does it call (method + path), and what does it expect back?
+    2. Check scripts/mock-wss.mjs — does it have a route that sends
+       chunk frames ({ id, chunk: '...', final: false }) followed by
+       { id, final: true }? If not, add one that matches the test's
+       call path.
+    3. Check src/services/wss.ts — does its frame handler accumulate
+       `chunk` fields across frames and resolve on `final: true`?
+       If it resolves on first frame or overwrites body, fix.
+    4. If the test's trigger path doesn't match any mock route, either
+       add the route to the mock OR change the test to use an existing
+       route.
   
-  ?
-  hauki
-  Files
-  Sandboxes
-  Browser
-  Settings
-  Tasks
-  + New chat
+  Ensure the fix is minimal — do not change unrelated code.
+  Verify: node scripts/test-services.mjs -> 18/18, and npm test stays 7/7.
   
-  Can you help write a hello wo
-  8 min ago
-  Can you help write a hello world page on
-  Can you help write a hello world page on the localhost:7777 workspace smoke and serve it?
-  I've prepared the write  it's waiting on your approval.
-  
-  **What's queued:** writing `index.html` (a Hello World page) into the `smoke` workspace on `localhost:7777`.
-  
-  Two notes before you approve:
-  
-  - The host doesn't declare `workspaces.list`, so I couldn't verify the `smoke` workspace exists  I'm taking your word for the id. If it's wrong, the write will fail and we can sort out the real id.
-  - After the write goes through, I'll start a server with `serve.start` (which will need its own approval), then probe it to confirm it's actually reachable from your browser rather than just from the host.
-  
-  Reply **approved** and I'll continue.
-  Approved
-  Done  the page is live and verified (HTTP 200).
-  
-  **Open this URL:**
-  
-  ```
-  http://localhost:7777/proxy/smoke/sv_cSdUuMOf-VGkPtsj/index.html
-  ```
-  
-  Two things worth knowing:
-  
-  - **Use the proxy URL, not `localhost:33049`.** The server is bound to loopback on the host machine, which isn't your browser's machine  `http://localhost:33049/index.html` fails with "Failed to fetch" from your tab. The `/proxy/...` route goes through the host, which does work.
-  - **The first attempt was rejected** because `python3 -m http.server` binds `0.0.0.0` by default and the host enforces loopback-only. Adding `--bind 127.0.0.1` fixed it. Note the host assigns the port itself (33049 here)  it can change on restart, so re-check `serve.list` if the link goes stale.
-  
-  The server is still running (pid 18550). Say the word and I'll stop it.
-  args: {
-    "id": "local-7777",
-    "operation": "files.write",
-    "args": {
-      "workspaceId": "smoke",
-      "path": "index.html",
-      "content": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Hello World</title>\n  <style>\n    body { font-family: system-ui, sans-serif; display: grid; place-items: center; height: 100vh; margin: 0; background: #111; color: #eee; }\n    h1 { font-size: 3rem; }\n  </style>\n</head>\n<body>\n  <h1>Hello, World!</h1>\n</body>\n</html>\n"
-    },
-    "approved": true
-  }
-  result: {
-    "ok": true,
-    "data": {
-      "ok": true,
-      "size": 341
-    }
-  }
-  args: {
-    "id": "local-7777",
-    "operation": "serve.start",
-    "args": {
-      "workspaceId": "smoke",
-      "command": "sh",
-      "args": [
-        "-c",
-        "exec python3 -m http.server \"$PORT\""
-      ]
-    },
-    "approved": true
-  }
-  result: {
-    "ok": false,
-    "error": "HTTP 400 (Server bound to a non-loopback address on port 44177): {\"error\":\"bind_not_loopback\",\"detail\":\"Server bound to a non-loopback address on port 44177\",\"diagnostics\":{\"port\":44177,\"raw\":\"LISTEN 0      5                       0.0.0.0:44177      0.0.0.0:*    users:((\\\"python3\\\",pid=18547,fd=3))         \"}}",
-    "data": {
-      "error": "bind_not_loopback",
-      "detail": "Server bound to a non-loopback address on port 44177",
-      "diagnostics": {
-  args: {
-    "id": "local-7777",
-    "operation": "serve.start",
-    "args": {
-      "workspaceId": "smoke",
-      "command": "sh",
-      "args": [
-        "-c",
-        "exec python3 -m http.server \"$PORT\" --bind 127.0.0.1"
-      ]
-    },
-    "approved": true
-  }
-  result: {
-    "ok": true,
-    "data": {
-      "serveId": "sv_cSdUuMOf-VGkPtsj",
-      "port": 33049,
-      "proxyUrl": "/proxy/smoke/sv_cSdUuMOf-VGkPtsj/",
-      "pid": 18550,
-      "startedAt": "2026-12-25T14:04:51.901Z",
-      "portAssignedByHost": true
-    }
-  }
-  args: {
-    "url": "http://localhost:33049/index.html"
-  }
-  result: {
-    "ok": true,
-    "data": {
-      "ok": false,
-      "error": "Failed to fetch",
-      "durationMs": 16
-    }
-  }
-  args: {
-    "id": "local-7777",
-    "workspaceId": "smoke",
-    "port": 33049,
-    "path": "/index.html"
-  }
-  result: {
-    "ok": true,
-    "data": {
-      "ok": true,
-      "status": 200,
-      "url": "http://localhost:7777/proxy/smoke/sv_cSdUuMOf-VGkPtsj/index.html",
-      "serveId": "sv_cSdUuMOf-VGkPtsj",
-      "durationMs": 50
-    }
-  }
-  ? Latest
-  Message (Enter to send, Shift+Enter for newline)
-  
-  Send
-  status: ping ok @ 1798207387636
-  
-  ==
-> context_files: [aiwb-file-0018, aiwb-file-0019, aiwb-file-0050]
+  CONSTRAINTS:
+    - Touch only: scripts/test-services.mjs, scripts/mock-wss.mjs,
+      src/services/wss.ts
+    - Do NOT add new test files
+    - Do NOT change the frame protocol
+> context_files: [aiwb-file-0082, aiwb-file-0081, aiwb-file-0086, aiwb-file-0083, aiwb-file-0087]
 > last_build_id: ""
 > last_build_status: success
 
@@ -400,22 +285,30 @@
 > depends_on: [aiwb-phase-0005]
 
 ### PHASE_0007_V2_REMOTE {aiwb-phase-0007}
-> description: Remote services & remote sandboxes via pluggable SandboxProvider.
+> description: Service registry + AI tools — the AI calls external Services (host, peer, external-api) through one callService gate. SandboxProvider abstraction (remote sandbox execution) is deferred; the Service registry is the shipped answer for external compute.
 > type: phase
-> status: pending
+> status: done
 > tags: [v2, remote]
-> acceptance: |
-  - SandboxProvider interface; LocalProvider wraps the v1 stack; RemoteProvider
-    speaks HTTP/WebSocket to a serv.
-  - Manifest gains runtime: "local" | "remote" | "any" and endpoints field.
-  - Task Manager groups tasks by provider; AI selects provider from hints.
-  - net:fetch enforces a single egress point with allowlist + user consent.
-  - ai:complete and ai:transcribe capabilities available; user sees endpoints.
-  - Task promotion: a local task can be lifted to remote; local record
-    becomes a projection of remote status.
-  - Per-provider auth tokens in IDB; AI can configureProvider() with
-    explicit user confirmation.
+> acceptance: "Service registry landed: src/services/{types,registry,discover,http,call}.ts. net:service:<id> permission class in manifest. Tools: listServices, getService, callService, installService. Test infra: scripts/mock-host.mjs + scripts/test-services.mjs. Verified end-to-end: workbench installs aiwb-host (http://127.0.0.1:7777), AI calls callService for exec, real stdout returns to chat. Peer federation protocol exists on aiwb-host side; workbench peer UI is out of scope here."
 > depends_on: [aiwb-phase-0006]
+
+### aiwb-phase-0008 {aiwb-phase-0008}
+> type: phase
+> description: "Provisioner + wss:// remote transport — workbench-side provisioning of aiwb-host instances via a REST provisioner, with WebSocket transport for remote reach."
+> status: pending
+> tags: provisioners,remote,wss
+> depends_on: aiwb-phase-0007
+> acceptance: |
+  - wss:// transport in workbench (src/services/wss.ts). callService detects baseUrl scheme and dispatches http(s) vs wss://.
+  - WebSocket frame protocol: { id, method, path, headers, body } -> { id, status, headers, body }; auth via Sec-WebSocket-Protocol bearer subprotocol (token never in URL). Connection pooling per (baseUrl, token). Streaming support (chunk frames then final).
+  - mock-host.mjs extended (or new mock-wss.mjs) to serve workbench-host protocol over WebSocket; test-services.mjs covers wss:// end-to-end (list, exec, files list).
+  - Service kind 'provisioner' added. Discovery at GET /.well-known/provisioner.
+  - provisionHost tool: call provisioner POST /v1/instances -> poll GET /v1/instances/{id} until ready -> register Service (kind: provisioned-host, baseUrl: wss://, token stored in IDB settings under tokenRef, provisionedBy: {provisionerId, instanceId}) -> verify reachable.
+  - destroyHost tool: call provisioner DELETE /v1/instances/{id} -> registry.remove -> delete token from settings.
+  - Cost gate on provisionHost (highest-tier gate: shows image, size, region, est. cost if provided; yellow/red dialog, not green).
+  - Auto-shutdown option in provisionHost args (autoDestroyAfterSec); workbench schedules destroyHost.
+  - listServices surfaces provisioned hosts with age + cost estimate.
+  - Out of scope for workbench phase: aiwb-host wss server (separate repo); real VM provisioner (QEMU/Proxmox/cloud — separate repo).
 
 ## DECISIONS {auto-decisions-1}
 
@@ -1072,12 +965,12 @@
 > status: active
 > description: README — quickstart, architecture, sandbox authoring, tools, permissions
 
-### aiwb-file-0028.1 {aiwb-file-0028.1} {auto-aiwb-file-0028-1-aiwb-file-0028-1-jzogs3}
+### aiwb-file-0028.1 {aiwb-file-0028.1}
 > type: file
 > path: docs/sandbox-authoring.md
 > role: target
 > include: full
-> status: active
+> status: legacy
 > description: Sandbox authoring guide with manifest fields, script format, capability API
 
 ### aiwb-file-0046 {aiwb-file-0046}
@@ -1189,6 +1082,21 @@
 ### aiwb-file-0085 {aiwb-file-0085}
 > type: file
 > path: /tmp/aiwb-host-src.txt
+> role: target
+> include: full
+> status: legacy
+
+### aiwb-file-0086 {aiwb-file-0086}
+> type: file
+> path: src/services/wss.ts
+> role: target
+> include: full
+> status: active
+> description: "WebSocket transport adapter for wss:// aiwb-host instances (JSON frame protocol, subprotocol bearer auth, pooling, streaming, timeouts)"
+
+### aiwb-file-0087 {aiwb-file-0087}
+> type: file
+> path: scripts/mock-wss.mjs
 > role: target
 > include: full
 > status: active
@@ -1321,6 +1229,34 @@
       Candidates for future: ctx.ai.complete (LLM calls), ctx.crypto.hash,
       ctx.image.resize — anything with a native browser API unavailable in
       workers or with a WASM-loading dance.
+  
+  ## Service kinds (Phase 0007+)
+  
+  The Service registry handles multiple kinds behind one callService tool:
+  
+    - 'host'              — self-owned aiwb-host (localhost HTTP or wss://)
+    - 'peer'              — someone else's aiwb-host (wss:// preferred)
+    - 'external-api'      — any OpenAPI service (transcribe, embeddings, etc.)
+    - 'provisioner'       — REST API that provisions VM instances
+    - 'provisioned-host'  — a VM created by a provisioner; tracked for cost cleanup
+  
+  All kinds share the same permission class: net:service:<id>.
+  Transport is encoded in baseUrl scheme:
+    http:// / https://  -> HTTP fetch path (src/services/http.ts)
+    wss://  / ws://     -> WebSocket frame path (src/services/wss.ts, phase 0008)
+  
+  Provisioner contract (reference):
+    GET  /.well-known/provisioner   discovery
+    POST /v1/instances              provision -> { id, status: 'provisioning' }
+    GET  /v1/instances/{id}         poll -> on ready returns endpoint.wss + token (once)
+    DELETE /v1/instances/{id}       destroy
+    GET  /v1/images                 catalog of VM images
+  
+  One-shot token delivery: token returned exactly once on the 'ready' response.
+  The workbench stores it in IDB settings; the provisioner never returns it again.
+  
+  Cost gate: provisionHost is the highest-tier gate — shows image, size, region,
+  est. cost. The AI should never provision silently.
 
 ### aiwb-spec-0002 {aiwb-spec-0002}
 > type: spec
@@ -1351,9 +1287,7 @@
 ## CHANGELOG {astwb-changelog-0001}
 > description: "reverse-chronological.                            > format: - YYYY-MM-DD · author · NODE_ID · summary"
 > entries: |
-  test
-  test
-  test
+  Phase 0007 (Path B) complete — Service registry + AI tools. src/services/{types,registry,discover,http,call}.ts, mock-host.mjs, test-services.mjs. net:service:<id> permission class. Tools: listServices, getService, callService, installService. Verified end-to-end: workbench installs aiwb-host at http://127.0.0.1:7777 via chat, calls exec, gets stdout. Localhost Service model proven.
   2026-12-22 · ai · 766bb1676cef · OPFS download feature shipped (files.tsx + styles.css via develop→accept)
   v1.0 SHIPPED. Full loop verified end-to-end: chat → AI authors sandbox → install dialog (view code) → install → enqueue → permission gate → approve → WASM/API compute → result → AI summarizes. Verified with: helloorld, file-indexer (3 files), csv-profiler (opfs:write gate), local-transcriber (126s MP3 → 34-segment Whisper tiny transcript fully local). All 4 success criteria in GOAL met.
   Phase 4omplete: AI Bridge end-to-end. Verified: chat → author sandbox → preview dialog → install → enqueTask → permission gate → user confirm (via chat 'approved' or Run button) → task runs → result reported. Advancing to Phase 5: Task Manager UI.

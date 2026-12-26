@@ -364,6 +364,81 @@ async function resolveToken(service: Service): Promise<string | null> {
   return null;
 }
 
+async function callServiceWss(
+  id: string,
+  service: Service,
+  operation: string,
+  op: OperationDef,
+  args: Record<string, unknown>,
+  token: string | null,
+): Promise<CallServiceResult> {
+  const base = service.baseUrl.replace(/\/+$/, '');
+  let urlPath: string;
+  try {
+    urlPath = op.path(args);
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  const body = op.method !== 'GET' && op.method !== 'DELETE' ? args ?? {} : undefined;
+  const traceStarted = Date.now();
+  try {
+    const { openWss } = await import('./wss');
+    const client = await openWss(base, token ?? '');
+    const res = await client.call(op.method, urlPath, headers, body);
+    let parsed: unknown = res.body;
+    try {
+      parsed = res.body ? JSON.parse(res.body) : null;
+    } catch {
+      /* keep text */
+    }
+    pushTrace({
+      ts: Date.now(),
+      serviceId: id,
+      operation,
+      method: op.method,
+      url: base + urlPath,
+      requestBody: body,
+      httpStatus: res.status,
+      responseBody: parsed,
+      durationMs: Date.now() - traceStarted,
+      hadToken: !!token,
+    });
+    if (res.status < 200 || res.status >= 300) {
+      const detail =
+        parsed && typeof parsed === 'object'
+          ? (parsed as Record<string, unknown>).detail ??
+            (parsed as Record<string, unknown>).error
+          : undefined;
+      return {
+        ok: false,
+        error: `HTTP ${res.status}${detail ? ` (${String(detail)})` : ''}: ${res.body}`,
+        data: parsed,
+      };
+    }
+    await serviceRegistry.update(id, { status: 'reachable', lastSeenAt: Date.now() });
+    return { ok: true, data: parsed };
+  } catch (e) {
+    pushTrace({
+      ts: Date.now(),
+      serviceId: id,
+      operation,
+      method: op.method,
+      url: base + urlPath,
+      requestBody: body,
+      error: e instanceof Error ? e.message : String(e),
+      durationMs: Date.now() - traceStarted,
+      hadToken: !!token,
+    });
+    try {
+      await serviceRegistry.update(id, { status: 'unreachable' });
+    } catch {
+      /* ignore */
+    }
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 export async function callService(
   id: string,
   operation: string,
@@ -434,6 +509,9 @@ export async function callService(
       };
     }
     const base = service.baseUrl.replace(/\/+$/, '');
+    if (/^wss?:\/\//i.test(base)) {
+      return callServiceWss(id, service, operation, op, args, token);
+    }
     let urlPath: string;
     try {
       urlPath = op.path(args);

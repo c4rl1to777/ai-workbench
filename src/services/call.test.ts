@@ -1,4 +1,38 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+
+vi.mock('./registry', () => {
+  const services = new Map<string, any>();
+  const api = {
+    register: vi.fn(async (s: any) => {
+      services.set(s.id, s);
+    }),
+    get: vi.fn(async (id: string) => services.get(id) ?? null),
+    list: vi.fn(async () => Array.from(services.values())),
+    update: vi.fn(async (id: string, patch: any) => {
+      const existing = services.get(id);
+      if (!existing) throw new Error(`service not found: ${id}`);
+      const merged = { ...existing, ...patch, id };
+      services.set(id, merged);
+      return merged;
+    }),
+    remove: vi.fn(async (id: string) => {
+      services.delete(id);
+    }),
+    setToken: vi.fn(async () => {}),
+    clearToken: vi.fn(async () => {}),
+  };
+  return { ...api, serviceRegistry: api };
+});
+
+vi.mock('../shared/settings', () => ({
+  getSetting: vi.fn(async () => undefined),
+  setSetting: vi.fn(async () => {}),
+  getSettings: vi.fn(async () => ({ serviceTokens: {} })),
+  setSettings: vi.fn(async () => {}),
+  clearSettings: vi.fn(async () => {}),
+  DEFAULT_SETTINGS: {},
+}));
+
 import { callService } from './call';
 import { serviceRegistry } from './registry';
 import {
