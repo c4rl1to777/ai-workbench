@@ -1,6 +1,23 @@
-export type ServiceKind = 'host' | 'peer' | 'external-api';
+export type ServiceKind =
+  | 'host'
+  | 'peer'
+  | 'external-api'
+  | 'provisioner'
+  | 'provisioned-host';
 export type ServiceOwner = 'self' | 'peer' | 'third-party';
 export type ServiceStatus = 'reachable' | 'unreachable' | 'unchecked';
+
+export interface ProvisionedBy {
+  provisionerId: string;
+  instanceId: string;
+  provisionedAt: number;
+}
+
+export interface CostEstimate {
+  usdPerHour?: number;
+  size?: string;
+  image?: string;
+}
 
 export interface Service {
   id: string;
@@ -15,4 +32,6 @@ export interface Service {
   lastSeenAt?: number;
   status: ServiceStatus;
   tokenRef: string;
+  provisionedBy?: ProvisionedBy;
+  costEstimate?: CostEstimate;
 }

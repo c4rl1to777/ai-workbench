@@ -123,6 +123,100 @@ export async function installService(
   }
 }
 
+export interface ProvisionerWellKnown {
+  protocolVersion?: string;
+  id?: string;
+  name?: string;
+  description?: string;
+  owner?: unknown;
+  capabilities?: string[];
+}
+
+export interface ProvisionerInstallInput {
+  url: string;
+  token?: string;
+  id?: string;
+  name?: string;
+}
+
+export interface ProvisionerInstallResult {
+  ok: boolean;
+  service?: Service;
+  error?: string;
+}
+
+/**
+ * GET <url>/.well-known/provisioner with Authorization: Bearer <token> and
+ * register the provisioner as a Service of kind 'provisioner'. The token is
+ * stored in settings under serviceTokens[<id>] (same pattern as
+ * installService) and referenced by the Service's tokenRef.
+ */
+export async function provisionerInstall(
+  input: ProvisionerInstallInput,
+): Promise<ProvisionerInstallResult> {
+  try {
+    if (!input || typeof input.url !== 'string' || input.url.trim().length === 0) {
+      return { ok: false, error: 'url is required' };
+    }
+    const baseUrl = normalizeBaseUrl(input.url);
+    const url = `${baseUrl}/.well-known/provisioner`;
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (input.token) headers['authorization'] = `Bearer ${input.token}`;
+    const res = await fetch(url, { method: 'GET', headers });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: `provisioner well-known fetch failed: ${res.status} ${res.statusText}`,
+      };
+    }
+    const doc = (await res.json()) as ProvisionerWellKnown;
+    if (!doc || typeof doc !== 'object') {
+      return { ok: false, error: 'provisioner well-known is not a JSON object' };
+    }
+    const caps = Array.isArray(doc.capabilities)
+      ? doc.capabilities.filter((c): c is string => typeof c === 'string')
+      : [];
+    if (!caps.includes('provision')) {
+      return {
+        ok: false,
+        error: `provisioner does not advertise the 'provision' capability (got: ${caps.join(', ') || 'none'})`,
+      };
+    }
+    const id = input.id || (doc.id ? slugify(doc.id) : slugify(baseUrl));
+    const name = input.name || doc.name || id;
+    const description = doc.description || '';
+    const tokenRef = `service:${id}:token`;
+    if (input.token) {
+      const current = await getSettings();
+      const serviceTokens = {
+        ...(current.serviceTokens ?? {}),
+        [id]: input.token,
+      };
+      await setSettings({ serviceTokens });
+    }
+    const existing = await serviceRegistry.get(id);
+    const now = Date.now();
+    const service: Service = {
+      id,
+      name,
+      description,
+      kind: 'provisioner',
+      baseUrl,
+      owner: 'third-party',
+      capabilities: caps,
+      protocolVersion: doc.protocolVersion,
+      addedAt: existing?.addedAt ?? now,
+      lastSeenAt: now,
+      status: 'reachable',
+      tokenRef,
+    };
+    await serviceRegistry.register(service);
+    return { ok: true, service };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 export async function getServiceToken(service: Service): Promise<string | null> {
   try {
     const settings = await getSettings();

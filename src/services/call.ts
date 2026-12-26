@@ -179,6 +179,31 @@ export function listOperations(): string[] {
 }
 
 /**
+ * Provisioner-specific operations. Consulted when service.kind ===
+ * 'provisioner'; the host OPERATION_MAP is consulted for every other kind.
+ */
+const PROVISIONER_OPERATION_MAP: Record<string, OperationDef> = {
+  provisionInstance: { method: 'POST', path: () => '/v1/instances' },
+  getInstance: {
+    method: 'GET',
+    path: (a) => `/v1/instances/${encodeURIComponent(String(a.id ?? ''))}`,
+  },
+  destroyInstance: {
+    method: 'DELETE',
+    path: (a) => `/v1/instances/${encodeURIComponent(String(a.id ?? ''))}`,
+  },
+  listImages: { method: 'GET', path: () => '/v1/images' },
+};
+
+export function listProvisionerOperations(): string[] {
+  return Object.keys(PROVISIONER_OPERATION_MAP);
+}
+
+export function isProvisionerOperation(op: string): boolean {
+  return Object.prototype.hasOwnProperty.call(PROVISIONER_OPERATION_MAP, op);
+}
+
+/**
  * Operations whose URL path embeds a workspace id. Calling one of these
  * without a workspace id would produce an empty path segment
  * (`/v1/workspaces//exec`) and a confusing 404 from the host, so callService
@@ -452,8 +477,29 @@ export async function callService(
     if (!service) {
       return { ok: false, error: 'service not found: ' + id };
     }
-    const op = OPERATION_MAP[operation];
+    const isProvisioner = service.kind === 'provisioner';
+    const op = isProvisioner
+      ? PROVISIONER_OPERATION_MAP[operation]
+      : OPERATION_MAP[operation];
     if (!op) {
+      if (isProvisioner) {
+        if (Object.prototype.hasOwnProperty.call(OPERATION_MAP, operation)) {
+          return {
+            ok: false,
+            error: `operation not valid for service kind: '${operation}' is a host operation, but service '${id}' is a provisioner`,
+          };
+        }
+        return {
+          ok: false,
+          error: `unknown operation: ${operation} (provisioner operations: ${listProvisionerOperations().join(', ')})`,
+        };
+      }
+      if (Object.prototype.hasOwnProperty.call(PROVISIONER_OPERATION_MAP, operation)) {
+        return {
+          ok: false,
+          error: `operation not valid for service kind: '${operation}' is a provisioner operation, but service '${id}' is kind '${service.kind}'`,
+        };
+      }
       return {
         ok: false,
         error: `unknown operation: ${operation} (known: ${listOperations().join(', ')})`,

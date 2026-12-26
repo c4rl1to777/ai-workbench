@@ -136,6 +136,70 @@ function RunApprovalCard(props: RunApprovalCardProps) {
   );
 }
 
+interface ProvisionApprovalCardProps {
+  provisionerId: string;
+  imageId: string;
+  size: string;
+  name: string;
+  costPerHour?: number;
+  onApprove: () => void;
+  onReject: () => void;
+  onAllowForChat?: () => void;
+}
+
+function ProvisionApprovalCard(props: ProvisionApprovalCardProps) {
+  const {
+    provisionerId,
+    imageId,
+    size,
+    name,
+    costPerHour,
+    onApprove,
+    onReject,
+    onAllowForChat,
+  } = props;
+  return (
+    <div class="provision-approval-card provision-approval-card-cost">
+      <div class="provision-approval-warning">
+        ⚠ This will spin up a VM. Charges may apply.
+      </div>
+      <div class="provision-approval-details">
+        <div>
+          <span class="provision-label">provisioner:</span> {provisionerId}
+        </div>
+        <div>
+          <span class="provision-label">image:</span> {imageId}
+        </div>
+        <div>
+          <span class="provision-label">size:</span> {size}
+        </div>
+        <div>
+          <span class="provision-label">name:</span> {name}
+        </div>
+        {typeof costPerHour === 'number' && (
+          <div>
+            <span class="provision-label">estimated cost:</span> $
+            {costPerHour.toFixed(4)}/hour
+          </div>
+        )}
+      </div>
+      <div class="provision-approval-actions">
+        <button type="button" class="btn-allow" onClick={onApprove}>
+          Allow
+        </button>
+        <button type="button" class="btn-reject" onClick={onReject}>
+          Reject
+        </button>
+        {onAllowForChat && (
+          <button type="button" class="btn-allow-chat" onClick={onAllowForChat}>
+            Allow for this chat
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 interface ServicesDrawerProps {
   open: boolean;
   onClose: () => void;
@@ -440,6 +504,8 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
   const [showJump, setShowJump] = useState<boolean>(false);
   const [servicesOpen, setServicesOpen] = useState<boolean>(false);
+  const [provisionApprovedForChat, setProvisionApprovedForChat] =
+    useState<boolean>(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -494,11 +560,13 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
 
   const handleSwitch = async (id: string) => {
     if (isStreaming) return;
+    setProvisionApprovedForChat(false);
     await loadChat(id);
   };
 
   const handleNew = async () => {
     if (isStreaming) return;
+    setProvisionApprovedForChat(false);
     const fresh = await createChat();
     await refreshChats();
     setCurrentChatId(fresh.id);
@@ -574,6 +642,42 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
 
   const handleReject = (msgIdx: number, callIdx: number) => {
     updateToolCallConfirmation(msgIdx, callIdx, { confirmation: 'rejected' });
+  };
+
+  const handleProvisionApprove = async (
+    msgIdx: number,
+    callIdx: number,
+    allowForChat = false,
+  ) => {
+    const msg = messages[msgIdx];
+    const call = msg?.toolCalls?.[callIdx];
+    const data = (call?.result as { data?: Record<string, unknown> } | undefined)
+      ?.data;
+    if (!data) return;
+    if (allowForChat) {
+      setProvisionApprovedForChat(true);
+    }
+    try {
+      const res = await runTool('provisionHost', {
+        provisionerId: data.provisionerId,
+        imageId: data.imageId,
+        size: data.size,
+        name: data.name,
+        capabilities: data.capabilities,
+        autoDestroyAfterSec: data.autoDestroyAfterSec,
+        approved: true,
+      });
+      updateToolCallConfirmation(msgIdx, callIdx, {
+        result: res,
+        confirmation: 'installed',
+      });
+    } catch (err) {
+      const m = err instanceof Error ? err.message : String(err);
+      updateToolCallConfirmation(msgIdx, callIdx, {
+        result: { ok: false, error: m },
+        confirmation: 'rejected',
+      });
+    }
   };
 
   const handleRunApprove = async (msgIdx: number, callIdx: number) => {
@@ -795,6 +899,7 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
   const clearChat = async () => {
     if (isStreaming || !currentChat) return;
     if (messages.length === 0) return;
+    setProvisionApprovedForChat(false);
     if (
       !confirm(
         `Clear all ${messages.length} message${
@@ -874,6 +979,10 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
                     tc.name === 'enqueueTask' &&
                     resultData?.requiresConfirmation === true &&
                     resultData?.action === 'run';
+                  const needsProvisionConfirm =
+                    tc.name === 'provisionHost' &&
+                    resultData?.requiresConfirmation === true &&
+                    resultData?.action === 'provisionHost';
                   const confirmation = tc.confirmation ?? 'pending';
                   return (
                     <div key={j} class="chat-toolcall-wrapper">
@@ -936,6 +1045,41 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
                         </div>
                       )}
                       {needsRunConfirm && confirmation === 'rejected' && (
+                        <div class="chat-toolcall-status">
+                          rejected by user
+                        </div>
+                      )}
+                      {needsProvisionConfirm &&
+                        confirmation === 'pending' &&
+                        !provisionApprovedForChat && (
+                          <ProvisionApprovalCard
+                            provisionerId={resultData!.provisionerId as string}
+                            imageId={resultData!.imageId as string}
+                            size={resultData!.size as string}
+                            name={resultData!.name as string}
+                            costPerHour={
+                              typeof resultData!.costPerHour === 'number'
+                                ? (resultData!.costPerHour as number)
+                                : undefined
+                            }
+                            onApprove={() =>
+                              void handleProvisionApprove(idx, j)
+                            }
+                            onReject={() => handleReject(idx, j)}
+                            onAllowForChat={() =>
+                              void handleProvisionApprove(idx, j, true)
+                            }
+                          />
+                        )}
+                      {needsProvisionConfirm && confirmation === 'installed' && (
+                        <div class="chat-toolcall-status">
+                          provisioned ✓{' '}
+                          {JSON.stringify(
+                            (tc.result as { data?: unknown } | undefined)?.data,
+                          ).slice(0, 300)}
+                        </div>
+                      )}
+                      {needsProvisionConfirm && confirmation === 'rejected' && (
                         <div class="chat-toolcall-status">
                           rejected by user
                         </div>

@@ -7,11 +7,13 @@ import {
   callService as callServiceOp,
   discoverService,
   listOperations,
+  listProvisionerOperations,
   requiresWorkspace,
   getServiceCallTrace,
   probeServeUrl,
   probeServeViaProxy,
 } from '../services/call';
+import { getSettings, setSettings } from '../shared/settings';
 
 export interface ToolHandler {
   (args: Record<string, unknown>): Promise<{ ok: boolean; data?: unknown; error?: string }>;
@@ -214,6 +216,289 @@ function isRiskyPermission(perm: string): boolean {
   const base = parts.length >= 2 ? `${parts[0]}:${parts[1]}` : perm;
   return RISKY_PERMISSIONS.has(base);
 }
+
+const PROVISION_POLL_INTERVAL_MS = 2000;
+const PROVISION_POLL_TIMEOUT_MS = 180_000;
+
+// Pending auto-destroy timers keyed by instanceId, so destroyHost can cancel
+// them when the user destroys an instance manually.
+const pendingAutoDestroy = new Map<string, ReturnType<typeof setTimeout>>();
+
+function randomId(): string {
+  try {
+    const c = (globalThis as any).crypto;
+    if (c && typeof c.randomUUID === 'function') {
+      return String(c.randomUUID()).slice(0, 8);
+    }
+  } catch {
+    /* ignore */
+  }
+  return Math.random().toString(36).slice(2, 10);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function storeServiceToken(serviceId: string, token: string): Promise<void> {
+  const current = await getSettings();
+  const serviceTokens = { ...(current.serviceTokens ?? {}), [serviceId]: token };
+  await setSettings({ serviceTokens });
+}
+
+async function clearServiceToken(serviceId: string): Promise<void> {
+  try {
+    const current = await getSettings();
+    if (current.serviceTokens && serviceId in current.serviceTokens) {
+      const serviceTokens = { ...current.serviceTokens };
+      delete serviceTokens[serviceId];
+      await setSettings({ serviceTokens });
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+const provisionHostHandler: ToolHandler = async (args) => {
+  try {
+    const {
+      provisionerId,
+      imageId,
+      size,
+      name,
+      capabilities,
+      autoDestroyAfterSec,
+      approved,
+    } = (args ?? {}) as {
+      provisionerId?: unknown;
+      imageId?: unknown;
+      size?: unknown;
+      name?: unknown;
+      capabilities?: unknown;
+      autoDestroyAfterSec?: unknown;
+      approved?: unknown;
+    };
+    if (typeof provisionerId !== 'string' || provisionerId.length === 0) {
+      return { ok: false, error: 'provisionerId is required' };
+    }
+    if (typeof imageId !== 'string' || imageId.length === 0) {
+      return { ok: false, error: 'imageId is required' };
+    }
+    if (typeof size !== 'string' || size.length === 0) {
+      return { ok: false, error: 'size is required' };
+    }
+    const provisioner = await serviceRegistry.get(provisionerId);
+    if (!provisioner) {
+      return { ok: false, error: 'service not found: ' + provisionerId };
+    }
+    if (provisioner.kind !== 'provisioner') {
+      return {
+        ok: false,
+        error: `service '${provisionerId}' is kind '${provisioner.kind}', not 'provisioner'`,
+      };
+    }
+    if (!provisioner.capabilities.includes('provision')) {
+      return {
+        ok: false,
+        error: `provisioner '${provisionerId}' does not declare the 'provision' capability`,
+      };
+    }
+
+    const instanceName =
+      typeof name === 'string' && name.length > 0
+        ? name
+        : 'aiwb-' + randomId();
+    const caps = Array.isArray(capabilities)
+      ? capabilities.filter((c): c is string => typeof c === 'string')
+      : ['exec', 'fs', 'serve', 'peers'];
+
+    // Cost gate: never provision without explicit approval.
+    if (approved !== true) {
+      let costPerHour: number | undefined;
+      try {
+        const imagesRes = await callServiceOp(provisionerId, 'listImages', {});
+        if (imagesRes.ok) {
+          const images =
+            (imagesRes.data as { images?: Array<{ id: string; costPerHour?: number }> })
+              ?.images ?? [];
+          const match = images.find((i) => i.id === imageId);
+          if (match && typeof match.costPerHour === 'number') {
+            costPerHour = match.costPerHour;
+          }
+        }
+      } catch {
+        /* cost lookup is best-effort */
+      }
+      return {
+        ok: true,
+        data: {
+          requiresConfirmation: true,
+          action: 'provisionHost',
+          provisionerId,
+          imageId,
+          size,
+          name: instanceName,
+          capabilities: caps,
+          autoDestroyAfterSec:
+            typeof autoDestroyAfterSec === 'number' ? autoDestroyAfterSec : undefined,
+          costPerHour,
+        },
+      };
+    }
+
+    const createRes = await callServiceOp(provisionerId, 'provisionInstance', {
+      imageId,
+      size,
+      name: instanceName,
+      capabilities: caps,
+    });
+    if (!createRes.ok) {
+      return { ok: false, error: 'provisionInstance failed: ' + (createRes.error || 'unknown') };
+    }
+    const created = createRes.data as { id?: string; status?: string };
+    const instanceId = created?.id;
+    if (typeof instanceId !== 'string' || instanceId.length === 0) {
+      return { ok: false, error: 'provisionInstance returned no instance id' };
+    }
+
+    // Poll until ready (or failed / timeout).
+    const deadline = Date.now() + PROVISION_POLL_TIMEOUT_MS;
+    let ready: {
+      endpoint?: { wss?: string };
+      token?: string;
+      hostInfo?: { hostId?: string; displayName?: string; capabilities?: string[] };
+    } | null = null;
+    while (Date.now() < deadline) {
+      const getRes = await callServiceOp(provisionerId, 'getInstance', { id: instanceId });
+      if (!getRes.ok) {
+        return {
+          ok: false,
+          error: 'getInstance failed: ' + (getRes.error || 'unknown'),
+          data: { instanceId },
+        };
+      }
+      const inst = getRes.data as {
+        status?: string;
+        endpoint?: { wss?: string };
+        token?: string;
+        hostInfo?: { hostId?: string; displayName?: string; capabilities?: string[] };
+        failureReason?: string;
+      };
+      if (inst?.status === 'failed') {
+        return {
+          ok: false,
+          error: 'provision failed: ' + (inst.failureReason || 'unknown'),
+          data: { instanceId },
+        };
+      }
+      if (inst?.status === 'ready') {
+        ready = inst;
+        break;
+      }
+      await sleep(PROVISION_POLL_INTERVAL_MS);
+    }
+    if (!ready) {
+      return {
+        ok: false,
+        error: `provision timed out after ${PROVISION_POLL_TIMEOUT_MS / 1000}s`,
+        data: { instanceId },
+      };
+    }
+    const wss = ready.endpoint?.wss;
+    if (typeof wss !== 'string' || wss.length === 0) {
+      return {
+        ok: false,
+        error: 'provisioner returned ready instance without endpoint.wss',
+        data: { instanceId },
+      };
+    }
+    const serviceId = 'prov-' + instanceId;
+    const hostCaps = Array.isArray(ready.hostInfo?.capabilities)
+      ? ready.hostInfo!.capabilities!.filter((c): c is string => typeof c === 'string')
+      : ['exec', 'fs', 'serve', 'peers'];
+    const tokenRef = `service:${serviceId}:token`;
+    await serviceRegistry.register({
+      id: serviceId,
+      name: ready.hostInfo?.displayName || instanceName,
+      description: `Provisioned by ${provisionerId} (${imageId}/${size})`,
+      kind: 'provisioned-host',
+      baseUrl: wss,
+      owner: 'third-party',
+      capabilities: hostCaps,
+      addedAt: Date.now(),
+      lastSeenAt: Date.now(),
+      status: 'unchecked',
+      tokenRef,
+      provisionedBy: {
+        provisionerId,
+        instanceId,
+        provisionedAt: Date.now(),
+      },
+      costEstimate: { size, image: imageId },
+    });
+    if (typeof ready.token === 'string' && ready.token.length > 0) {
+      await storeServiceToken(serviceId, ready.token);
+    }
+
+    if (typeof autoDestroyAfterSec === 'number' && autoDestroyAfterSec > 0) {
+      const timer = setTimeout(() => {
+        pendingAutoDestroy.delete(instanceId);
+        void destroyHostHandler({ provisionerId, instanceId });
+      }, autoDestroyAfterSec * 1000);
+      const t = timer as unknown as { unref?: () => void };
+      if (typeof t.unref === 'function') t.unref();
+      pendingAutoDestroy.set(instanceId, timer);
+    }
+
+    return {
+      ok: true,
+      data: {
+        serviceId,
+        instanceId,
+        endpoint: ready.endpoint,
+        hostInfo: ready.hostInfo,
+      },
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const destroyHostHandler: ToolHandler = async (args) => {
+  try {
+    const { provisionerId, instanceId } = (args ?? {}) as {
+      provisionerId?: unknown;
+      instanceId?: unknown;
+    };
+    if (typeof provisionerId !== 'string' || provisionerId.length === 0) {
+      return { ok: false, error: 'provisionerId is required' };
+    }
+    if (typeof instanceId !== 'string' || instanceId.length === 0) {
+      return { ok: false, error: 'instanceId is required' };
+    }
+    const timer = pendingAutoDestroy.get(instanceId);
+    if (timer) {
+      clearTimeout(timer);
+      pendingAutoDestroy.delete(instanceId);
+    }
+    const res = await callServiceOp(provisionerId, 'destroyInstance', {
+      id: instanceId,
+    });
+    if (!res.ok) {
+      return { ok: false, error: 'destroyInstance failed: ' + (res.error || 'unknown') };
+    }
+    const serviceId = 'prov-' + instanceId;
+    try {
+      await serviceRegistry.remove(serviceId);
+    } catch {
+      /* already gone */
+    }
+    await clearServiceToken(serviceId);
+    return { ok: true, data: { instanceId } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
 
 const RISKY_SERVICE_OPERATIONS = new Set<string>([
   'exec.run',
@@ -1125,7 +1410,7 @@ export const TOOLS: ToolDef[] = [
         description: { type: 'string', description: 'One-sentence purpose.' },
         kind: {
           type: 'string',
-          enum: ['host', 'peer', 'external-api'],
+          enum: ['host', 'peer', 'external-api', 'provisioner', 'provisioned-host'],
           description: 'Service kind. Default "host".',
         },
         baseUrl: {
@@ -1162,6 +1447,8 @@ export const TOOLS: ToolDef[] = [
       'Call an operation on a registered service. Requires id (service id) and ' +
       'operation (one of: ' +
       listOperations().join(', ') +
+      '; provisioner services additionally accept: ' +
+      listProvisionerOperations().join(', ') +
       '). Optional args object is passed as the request body (POST) or query ' +
       'params (GET/DELETE). The service must declare the operation in its ' +
       'capabilities. Risky operations (exec.run, files.write, files.delete, ' +
@@ -1293,6 +1580,85 @@ export const TOOLS: ToolDef[] = [
       required: ['url'],
     },
     handler: probeServeUrlHandler,
+  },
+  {
+    name: 'provisionHost',
+    description:
+      'Provision a new VM instance from a provisioner service and register it ' +
+      'as a provisioned-host service. Requires provisionerId (a Service of ' +
+      'kind "provisioner" that declares the "provision" capability), imageId, ' +
+      'and size. Optional: name, capabilities (default ' +
+      '["exec","fs","serve","peers"]), autoDestroyAfterSec. COST GATE: the ' +
+      'first call returns { requiresConfirmation: true, action: "provisionHost", ' +
+      'provisionerId, imageId, size, name, costPerHour } WITHOUT provisioning — ' +
+      'the user must approve (charges may apply). Re-call with approved: true ' +
+      'to actually provision: creates the instance, polls getInstance until ' +
+      'status "ready" (up to 180s), registers a Service with id ' +
+      '"prov-<instanceId>" and kind "provisioned-host" pointing at the ' +
+      'instance\'s wss endpoint, and stores the one-time token. Returns ' +
+      '{ serviceId, instanceId, endpoint, hostInfo }.',
+    parameters: {
+      type: 'object',
+      properties: {
+        provisionerId: {
+          type: 'string',
+          description: 'Service id of the provisioner (kind "provisioner").',
+        },
+        imageId: {
+          type: 'string',
+          description: 'Image id to boot, e.g. "debian-12". Use listImages via callService to discover.',
+        },
+        size: {
+          type: 'string',
+          description: 'Instance size, e.g. "small".',
+        },
+        name: {
+          type: 'string',
+          description: 'Optional instance name (default "aiwb-<random>").',
+        },
+        capabilities: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Capabilities to request (default ["exec","fs","serve","peers"]).',
+        },
+        autoDestroyAfterSec: {
+          type: 'number',
+          description: 'Optional: auto-destroy the instance after this many seconds.',
+        },
+        approved: {
+          type: 'boolean',
+          description:
+            'Set true to confirm provisioning (charges may apply). Omit or ' +
+            'false to receive a requiresConfirmation response instead.',
+        },
+      },
+      required: ['provisionerId', 'imageId', 'size'],
+    },
+    handler: provisionHostHandler,
+  },
+  {
+    name: 'destroyHost',
+    description:
+      'Destroy a provisioned VM instance and remove its provisioned-host ' +
+      'service. Requires provisionerId and instanceId. Calls destroyInstance ' +
+      'on the provisioner, removes the "prov-<instanceId>" service from the ' +
+      'registry, clears its stored token, and cancels any pending ' +
+      'auto-destroy timer. Returns { instanceId }.',
+    parameters: {
+      type: 'object',
+      properties: {
+        provisionerId: {
+          type: 'string',
+          description: 'Service id of the provisioner that owns the instance.',
+        },
+        instanceId: {
+          type: 'string',
+          description: 'The instance id returned by provisionHost.',
+        },
+      },
+      required: ['provisionerId', 'instanceId'],
+    },
+    handler: destroyHostHandler,
   },
   {
     name: 'probeServeViaProxy',

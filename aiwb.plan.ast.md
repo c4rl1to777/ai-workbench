@@ -115,40 +115,112 @@
 
 ### GLOBAL {state-global-0001}
 > current_phase: aiwb-phase-0008
-> ai_focus: Fix wss streaming test failure (17/18 in test-services.mjs)
-> iteration_goal: Make 'wss streaming concatenated' pass. Diagnose mock-vs-client-vs-test — the chunk frames may not be emitted by mock or accumulated by client.
+> ai_focus: Fix cycle test round 3 — token format mismatch (mock-inst-token-* vs tok-*) + openWssClient hardening
+> iteration_goal: "Align mock-provisioner's token format with mock-wss's accept rule (Option A: emit 'tok-<hex>'). Harden openWssClient to reject on close-before-open. Get 39/39."
 > iteration_instructions: |
-  FIX ROUND. One test failing in scripts/test-services.mjs:
+  FIX ROUND 3. Cycle test STILL fails at "exec over provisioned wss — timeout".
+  Debug output shows the actual issue:
   
-    FAIL  wss streaming concatenated
-    17/18 passed
+    [DEBUG] cycle: {"wss":"ws://127.0.0.1:17778/ws","token":"mock-inst-token-40edc85b9d6e"}
   
-  All other tests pass (8 http + 6 wss unary + error paths). Only the
-  streaming case fails.
+  Manual ws connect with that token:
+    OPEN — token accepted (WS handshake succeeded)
+    CLOSE code= 4401     (server immediately closes with 4401 — auth rejected)
   
-  Diagnose and fix:
-    1. Read the failing test case ('wss streaming concatenated').
-       What does it call (method + path), and what does it expect back?
-    2. Check scripts/mock-wss.mjs — does it have a route that sends
-       chunk frames ({ id, chunk: '...', final: false }) followed by
-       { id, final: true }? If not, add one that matches the test's
-       call path.
-    3. Check src/services/wss.ts — does its frame handler accumulate
-       `chunk` fields across frames and resolve on `final: true`?
-       If it resolves on first frame or overwrites body, fix.
-    4. If the test's trigger path doesn't match any mock route, either
-       add the route to the mock OR change the test to use an existing
-       route.
+  So mock-wss ACCEPTS the WS handshake but REJECTS the token in its
+  connection handler. The URL is correct (17778 matches mock-wss port).
   
-  Ensure the fix is minimal — do not change unrelated code.
-  Verify: node scripts/test-services.mjs -> 18/18, and npm test stays 7/7.
+  Root cause: token FORMAT mismatch between the two mocks.
   
-  CONSTRAINTS:
-    - Touch only: scripts/test-services.mjs, scripts/mock-wss.mjs,
-      src/services/wss.ts
-    - Do NOT add new test files
-    - Do NOT change the frame protocol
-> context_files: [aiwb-file-0082, aiwb-file-0081, aiwb-file-0086, aiwb-file-0083, aiwb-file-0087]
+    - mock-provisioner issues: mock-inst-token-<hex>  (16 hex chars)
+    - mock-wss accepts:        test-token (MOCK_TOKEN) OR tok-* prefix
+                               (from round 1 patch)
+  
+  mock-inst-token-... doesn't match either accepted pattern → 4401.
+  
+  FIX (pick one — option A preferred for clean semantics):
+  
+  A) Change mock-provisioner's token format to 'tok-<hex>'.
+  
+     In scripts/mock-provisioner.mjs, find where the instance token is
+     generated (probably like `'mock-inst-token-' + randomHex()`). Change
+     the prefix to `'tok-'`. Keep the random portion.
+  
+     Result: mock-wss's round-1 accept rule ('tok-*' prefix) now matches.
+  
+  B) Change mock-wss's accept rule to also accept 'mock-inst-token-*' prefix.
+  
+     In scripts/mock-wss.mjs, find the accept check. Currently something like:
+       if (token !== MOCK_TOKEN && !token.startsWith('tok-')) { ws.close(4401); }
+     Add:
+       || token.startsWith('mock-inst-token-')
+     (or use a broader 'mock-inst-' prefix).
+  
+     This is more invasive but leaves token format unchanged.
+  
+  Option A is cleanest — one file, one prefix change, no ambiguity about what mock-wss accepts.
+  
+  ALSO (regardless of A or B): harden openWssClient so "open then immediate
+  close" fails fast instead of timing out.
+  
+  In scripts/test-services.mjs, find the local openWssClient function (the one
+  called at line ~320: `const c = await openWssClient(cycleReady.endpoint.wss,
+  cycleReady.token);`). Replace with a version that:
+  
+    1. Resolves on 'open'
+    2. BUT also: after resolve, if 'close' fires within the first 500ms, log
+       the close code and treat the connection as failed (reject via a
+       subsequent c.call failure is fine, but logging the close code helps
+       future debugging)
+    3. On 'close' BEFORE open → reject immediately with the close code
+    4. On 'error' before open → reject with the error message
+  
+  Actually the more important part is #3: pre-open close rejection. Without it,
+  a wrong token hangs the promise until timeout instead of failing fast with
+  "close code 4401".
+  
+  Example hardened version:
+  
+    function openWssClient(url, token) {
+      return new Promise((resolve, reject) => {
+        const ws = new WebSocket(url, ['bearer', token]);
+        let settled = false;
+        const t = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          reject(new Error('openWssClient timeout (5s, no open)'));
+        }, 5000);
+        ws.addEventListener('open', () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(t);
+          resolve(ws);
+        });
+        ws.addEventListener('close', (e) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(t);
+          reject(new Error('openWssClient closed before open: code=' + e.code + ' reason=' + e.reason));
+        });
+        ws.addEventListener('error', (e) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(t);
+          reject(new Error('openWssClient error: ' + (e.message || 'unknown')));
+        });
+      });
+    }
+  
+  After fixing:
+    node scripts/test-services.mjs  → expect 39/39
+  
+  Also re-run: npm test (7/7) + npm run tsc.
+  
+  Do NOT change unrelated code. Touch only:
+    scripts/mock-provisioner.mjs (Option A)
+    OR scripts/mock-wss.mjs (Option B)
+    AND scripts/test-services.mjs (openWssClient hardening)
+> context_files: [aiwb-file-0082, aiwb-file-0087, aiwb-file-0088, aiwb-file-0086]
 > last_build_id: ""
 > last_build_status: success
 
@@ -1097,6 +1169,13 @@
 ### aiwb-file-0087 {aiwb-file-0087}
 > type: file
 > path: scripts/mock-wss.mjs
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0088 {aiwb-file-0088}
+> type: file
+> path: scripts/mock-provisioner.mjs
 > role: target
 > include: full
 > status: active

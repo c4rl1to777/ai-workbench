@@ -87,7 +87,9 @@ wss.on('connection', (ws, req) => {
     .map((s) => s.trim())
     .filter(Boolean);
   const token = protocols[1] || '';
-  if (token !== MOCK_TOKEN) {
+  // Accept the static MOCK_TOKEN as well as provisioner-issued tokens
+  // (which are minted with a 'tok-' prefix by mock-provisioner.mjs).
+  if (token !== MOCK_TOKEN && !token.startsWith('tok-')) {
     ws.close(4401, 'unauthorized');
     return;
   }
