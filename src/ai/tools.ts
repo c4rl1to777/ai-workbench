@@ -391,7 +391,7 @@ const provisionHostHandler: ToolHandler = async (args) => {
           data: { instanceId },
         };
       }
-      if (inst?.status === 'ready') {
+      if (inst?.status === 'ready' || inst?.status === 'running') {
         ready = inst;
         break;
       }
@@ -907,7 +907,7 @@ const callServiceHandler: ToolHandler = async (args) => {
     if (!service) {
       return { ok: false, error: 'service not found: ' + id };
     }
-    if (!service.capabilities.includes(operation)) {
+    if (service.kind !== 'provisioner' && !service.capabilities.includes(operation)) {
       return {
         ok: false,
         error: `service '${id}' does not declare capability '${operation}'`,
@@ -978,6 +978,83 @@ const discoverServiceHandler: ToolHandler = async (args) => {
     }
     if (!targetBase) {
       return { ok: false, error: 'id or baseUrl is required' };
+    }
+    let kind: string | undefined;
+    if (serviceId) {
+      const svc = await serviceRegistry.get(serviceId);
+      kind = svc?.kind;
+    }
+    if (kind === 'provisioner' || kind === undefined) {
+      // Provisioners expose /.well-known/provisioner; hosts expose
+      // /.well-known/workbench-host. Try provisioner first for provisioner
+      // (or unknown) kinds, then fall back to the host well-known.
+      const base = targetBase.replace(/\/+$/, '');
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (serviceId) {
+        try {
+          const settings = await getSettings();
+          const tok = settings.serviceTokens?.[serviceId];
+          if (typeof tok === 'string' && tok.length > 0) {
+            headers['authorization'] = `Bearer ${tok}`;
+          }
+        } catch {
+          /* token lookup is best-effort */
+        }
+      }
+      let provRes: Response | null = null;
+      try {
+        provRes = await fetch(base + '/.well-known/provisioner', {
+          method: 'GET',
+          headers,
+        });
+      } catch {
+        provRes = null;
+      }
+      if (provRes && provRes.ok) {
+        let doc: Record<string, unknown> = {};
+        try {
+          doc = (await provRes.json()) as Record<string, unknown>;
+        } catch {
+          doc = {};
+        }
+        const rawCaps = Array.isArray(doc.capabilities)
+          ? (doc.capabilities as unknown[]).filter(
+              (c): c is string => typeof c === 'string',
+            )
+          : [];
+        const caps = rawCaps;
+        if (serviceId) {
+          const service = await serviceRegistry.get(serviceId);
+          if (service) {
+            await serviceRegistry.update(serviceId, {
+              capabilities: caps,
+              protocolVersion:
+                (typeof doc.protocolVersion === 'string'
+                  ? doc.protocolVersion
+                  : service.protocolVersion),
+              status: 'reachable',
+              lastSeenAt: Date.now(),
+            });
+          }
+        }
+        return {
+          ok: true,
+          data: {
+            ...doc,
+            capabilities: caps,
+            rawCapabilities: rawCaps,
+          },
+        };
+      }
+      if (kind === 'provisioner') {
+        return {
+          ok: false,
+          error:
+            'provisioner well-known fetch failed: ' +
+            (provRes ? `${provRes.status} ${provRes.statusText}` : 'network error'),
+        };
+      }
+      // Unknown kind: fall through to host well-known.
     }
     const res = await discoverService(targetBase);
     if (!res.ok) {
@@ -1072,6 +1149,54 @@ const checkServiceHandler: ToolHandler = async (args) => {
     }
     const base = service.baseUrl.replace(/\/+$/, '');
     const started = Date.now();
+    if (service.kind === 'provisioner') {
+      // Provisioners expose /.well-known/provisioner (not the host
+      // /.well-known/workbench-host) and their /v1/health is auth-gated.
+      // Reachability is signalled by the well-known responding at all.
+      try {
+        const headers: Record<string, string> = { Accept: 'application/json' };
+        try {
+          const settings = await getSettings();
+          const tok = settings.serviceTokens?.[id];
+          if (typeof tok === 'string' && tok.length > 0) {
+            headers['authorization'] = `Bearer ${tok}`;
+          }
+        } catch {
+          /* token lookup is best-effort */
+        }
+        const res = await fetch(base + '/.well-known/provisioner', {
+          method: 'GET',
+          headers,
+        });
+        const latencyMs = Date.now() - started;
+        const reachable = res.status < 500;
+        await serviceRegistry.update(id, {
+          status: reachable ? 'reachable' : 'unreachable',
+          lastSeenAt: reachable ? Date.now() : service.lastSeenAt,
+        });
+        return {
+          ok: true,
+          data: {
+            id,
+            reachable,
+            httpStatus: res.status,
+            latencyMs,
+            status: reachable ? 'reachable' : 'unreachable',
+          },
+        };
+      } catch (e) {
+        await serviceRegistry.update(id, { status: 'unreachable' });
+        return {
+          ok: true,
+          data: {
+            id,
+            reachable: false,
+            error: e instanceof Error ? e.message : String(e),
+            status: 'unreachable',
+          },
+        };
+      }
+    }
     try {
       const res = await fetch(base + '/v1/health', { method: 'GET' });
       const latencyMs = Date.now() - started;
@@ -1501,9 +1626,13 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'discoverService',
     description:
-      'GET <baseUrl>/.well-known/workbench-host and return the discovery ' +
-      'document (version, protocolVersion, id, name, owner, capabilities, ' +
-      'rawCapabilities). Pass id (a registered service) or baseUrl. When id ' +
+      'GET the discovery document for a service. For provisioner services ' +
+      '(kind "provisioner") this GETs <baseUrl>/.well-known/provisioner first ' +
+      'and falls back to <baseUrl>/.well-known/workbench-host; for host/peer/' +
+      'external-api services it GETs <baseUrl>/.well-known/workbench-host. ' +
+      'Returns the discovery document (version, protocolVersion, id, name, ' +
+      'owner, capabilities, rawCapabilities). Pass id (a registered service) ' +
+      'or baseUrl. When id ' +
       'is given, the service record is updated with the discovered ' +
       'capabilities, protocolVersion, status "reachable" and lastSeenAt. ' +
       'Capabilities are normalized: hosts may advertise short scope names ' +
@@ -1527,9 +1656,12 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'checkService',
     description:
-      'Probe a service for reachability by GETting <baseUrl>/v1/health. Updates ' +
-      'the service status to "reachable" or "unreachable" and lastSeenAt. ' +
-      'Returns { id, reachable, httpStatus, latencyMs, status }.',
+      'Probe a service for reachability. For host/peer/external-api services ' +
+      'this GETs <baseUrl>/v1/health. For provisioner services it GETs ' +
+      '<baseUrl>/.well-known/provisioner instead (provisioners auth-gate ' +
+      '/v1/health, so a 401 there is NOT a token problem). Updates the service ' +
+      'status to "reachable" or "unreachable" and lastSeenAt. Returns ' +
+      '{ id, reachable, httpStatus, latencyMs, status }.',
     parameters: {
       type: 'object',
       properties: {

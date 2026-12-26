@@ -1,0 +1,331 @@
+{
+  "inst-998817d40e57": {
+    "id": "inst-998817d40e57",
+    "status": "destroyed",
+    "createdAt": 1798302746610,
+    "imageId": "ubuntu/24.04",
+    "size": "small",
+    "name": "demo1",
+    "tokenDelivered": false,
+    "failureReason": "Launching demo1\nThe local image '\"ubuntu/24.04\"' couldn't be found, trying '\"ubuntu\":\"24.04\"' instead.\nError: Failed instance creation: Instance \"demo1\" already exists"
+  },
+  "inst-fba152804a58": {
+    "id": "inst-fba152804a58",
+    "status": "running",
+    "createdAt": 1798303828719,
+    "imageId": "ubuntu/24.04",
+    "size": "small",
+    "name": "demo1",
+    "tokenDelivered": true,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "hostInfo": {
+      "hostId": "lxc-demo1",
+      "displayName": "demo1",
+      "capabilities": [
+        "exec",
+        "fs"
+      ],
+      "ip": "10.30.220.133"
+    },
+    "token": "tok-47e84d6ed21a436ea942a4e8"
+  },
+  "inst-a1348ee8723e": {
+    "id": "inst-a1348ee8723e",
+    "status": "destroyed",
+    "createdAt": 1798307696861,
+    "imageId": "debian-12",
+    "size": "small",
+    "name": "aiwb-47182860",
+    "tokenDelivered": false,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "Launching aiwb-47182860\nError: Failed to find image \"debian-12\" on remote \"local\"",
+    "destroyedAt": 1798307699515
+  },
+  "inst-7a43ba8a83bb": {
+    "id": "inst-7a43ba8a83bb",
+    "status": "destroyed",
+    "createdAt": 1798307797215,
+    "imageId": "debian-12",
+    "size": "small",
+    "name": "aiwb-47182860",
+    "tokenDelivered": false,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "Launching aiwb-47182860\nError: Failed to find image \"debian-12\" on remote \"local\"",
+    "destroyedAt": 1798307799785
+  },
+  "inst-53c4d6c78420": {
+    "id": "inst-53c4d6c78420",
+    "status": "destroyed",
+    "createdAt": 1798307805344,
+    "imageId": "debian/12",
+    "size": "small",
+    "name": "aiwb-47182860",
+    "tokenDelivered": false,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "Launching aiwb-47182860\nError: Failed to find image \"debian/12\" on remote \"local\"",
+    "destroyedAt": 1798307807918
+  },
+  "inst-20cac8b2fc1c": {
+    "id": "inst-20cac8b2fc1c",
+    "status": "running",
+    "createdAt": 1798308946368,
+    "imageId": "ubuntu:24.04",
+    "size": "small",
+    "name": "aiwb-e04abaf6",
+    "tokenDelivered": true,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "register timed out after 120000ms",
+    "hostInfo": {
+      "hostId": "lxc-aiwb-e04abaf6",
+      "displayName": "aiwb-e04abaf6",
+      "capabilities": [
+        "exec",
+        "fs"
+      ],
+      "ip": "10.30.220.231"
+    }
+  },
+  "inst-dd6290e62e82": {
+    "id": "inst-dd6290e62e82",
+    "status": "running",
+    "createdAt": 1798308951769,
+    "imageId": "ubuntu:24.04",
+    "size": "small",
+    "name": "aiwb-e04abaf6",
+    "tokenDelivered": true,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "Error: Failed deleting instance \"aiwb-e04abaf6\" in project \"default\": Failed creating instance delete operation: Instance is busy running a \"create\" operation\nLaunching aiwb-e04abaf6\nError: Failed instance creation: Instance \"aiwb-e04abaf6\" already exists",
+    "hostInfo": {
+      "hostId": "lxc-aiwb-e04abaf6",
+      "displayName": "aiwb-e04abaf6",
+      "capabilities": [
+        "exec",
+        "fs"
+      ],
+      "ip": "10.30.220.231"
+    }
+  },
+  "inst-c433991f7c9e": {
+    "id": "inst-c433991f7c9e",
+    "status": "running",
+    "createdAt": 1798308955457,
+    "imageId": "ubuntu:24.04",
+    "size": "small",
+    "name": "aiwb-e04abaf6",
+    "tokenDelivered": true,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "Error: Failed deleting instance \"aiwb-e04abaf6\" in project \"default\": Failed creating instance delete operation: Instance is busy running a \"create\" operation\nLaunching aiwb-e04abaf6\nError: Failed instance creation: Instance \"aiwb-e04abaf6\" already exists",
+    "hostInfo": {
+      "hostId": "lxc-aiwb-e04abaf6",
+      "displayName": "aiwb-e04abaf6",
+      "capabilities": [
+        "exec",
+        "fs"
+      ],
+      "ip": "10.30.220.231"
+    }
+  },
+  "inst-1b99335a07b1": {
+    "id": "inst-1b99335a07b1",
+    "status": "running",
+    "createdAt": 1798308961725,
+    "imageId": "ubuntu:24.04",
+    "size": "small",
+    "name": "aiwb-e04abaf6",
+    "tokenDelivered": true,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "Error: Failed deleting instance \"aiwb-e04abaf6\" in project \"default\": Failed creating instance delete operation: Instance is busy running a \"create\" operation\nLaunching aiwb-e04abaf6\nError: Failed instance creation: Instance \"aiwb-e04abaf6\" already exists",
+    "hostInfo": {
+      "hostId": "lxc-aiwb-e04abaf6",
+      "displayName": "aiwb-e04abaf6",
+      "capabilities": [
+        "exec",
+        "fs"
+      ],
+      "ip": "10.30.220.231"
+    }
+  },
+  "inst-b2a07cc471c7": {
+    "id": "inst-b2a07cc471c7",
+    "status": "destroyed",
+    "createdAt": 1798308975754,
+    "imageId": "ubuntu:24.04",
+    "size": "small",
+    "name": "aiwb-e04abaf6",
+    "tokenDelivered": true,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "Error: Failed deleting instance \"aiwb-e04abaf6\" in project \"default\": Failed creating instance delete operation: Instance is busy running a \"create\" operation\nLaunching aiwb-e04abaf6\nError: Failed instance creation: Instance \"aiwb-e04abaf6\" already exists",
+    "hostInfo": {
+      "hostId": "lxc-aiwb-e04abaf6",
+      "displayName": "aiwb-e04abaf6",
+      "capabilities": [
+        "exec",
+        "fs"
+      ],
+      "ip": "10.30.220.231"
+    }
+  },
+  "inst-f18ec2a6b11b": {
+    "id": "inst-f18ec2a6b11b",
+    "status": "failed",
+    "createdAt": 1798309147200,
+    "imageId": "ubuntu/24.04",
+    "size": "small",
+    "name": "demo1",
+    "tokenDelivered": false,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "Launching demo1\nError: Failed instance creation: Failed getting remote image info: Failed getting image: The requested image couldn't be found for fingerprint \"ubuntu/24.04\""
+  },
+  "inst-eb103ffaca56": {
+    "id": "inst-eb103ffaca56",
+    "status": "running",
+    "createdAt": 1798309247703,
+    "imageId": "ubuntu:24.04",
+    "size": "small",
+    "name": "aiwb-e04abaf6",
+    "tokenDelivered": true,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "hostInfo": {
+      "hostId": "lxc-aiwb-e04abaf6",
+      "displayName": "aiwb-e04abaf6",
+      "capabilities": [
+        "exec",
+        "fs"
+      ],
+      "ip": "10.30.220.235"
+    },
+    "token": "tok-203cf3f3c7904fae82289f6c"
+  },
+  "inst-4402b2ea07ec": {
+    "id": "inst-4402b2ea07ec",
+    "status": "running",
+    "createdAt": 1798310246090,
+    "imageId": "ubuntu:24.04",
+    "size": "small",
+    "name": "aiwb-3f2c7833",
+    "tokenDelivered": true,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "register timed out after 120000ms",
+    "hostInfo": {
+      "hostId": "lxc-aiwb-3f2c7833",
+      "displayName": "aiwb-3f2c7833",
+      "capabilities": [
+        "exec",
+        "fs"
+      ],
+      "ip": null
+    }
+  },
+  "inst-de0517c26cd8": {
+    "id": "inst-de0517c26cd8",
+    "status": "running",
+    "createdAt": 1798310252236,
+    "imageId": "ubuntu:24.04",
+    "size": "small",
+    "name": "aiwb-3f2c7833",
+    "tokenDelivered": true,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "Error: Failed deleting instance \"aiwb-3f2c7833\" in project \"default\": Failed creating instance delete operation: Instance is busy running a \"create\" operation\nLaunching aiwb-3f2c7833\nError: Failed instance creation: Instance \"aiwb-3f2c7833\" already exists",
+    "hostInfo": {
+      "hostId": "lxc-aiwb-3f2c7833",
+      "displayName": "aiwb-3f2c7833",
+      "capabilities": [
+        "exec",
+        "fs"
+      ],
+      "ip": null
+    }
+  },
+  "inst-d9323975331a": {
+    "id": "inst-d9323975331a",
+    "status": "running",
+    "createdAt": 1798310253804,
+    "imageId": "ubuntu:24.04",
+    "size": "small",
+    "name": "aiwb-3f2c7833",
+    "tokenDelivered": true,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "Error: Failed deleting instance \"aiwb-3f2c7833\" in project \"default\": Failed creating instance delete operation: Instance is busy running a \"create\" operation\nLaunching aiwb-3f2c7833\nError: Failed instance creation: Instance \"aiwb-3f2c7833\" already exists",
+    "hostInfo": {
+      "hostId": "lxc-aiwb-3f2c7833",
+      "displayName": "aiwb-3f2c7833",
+      "capabilities": [
+        "exec",
+        "fs"
+      ],
+      "ip": null
+    }
+  },
+  "inst-ed798b5f32b7": {
+    "id": "inst-ed798b5f32b7",
+    "status": "running",
+    "createdAt": 1798310260260,
+    "imageId": "ubuntu:24.04",
+    "size": "small",
+    "name": "aiwb-3f2c7833",
+    "tokenDelivered": true,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "Error: Failed deleting instance \"aiwb-3f2c7833\" in project \"default\": Failed creating instance delete operation: Instance is busy running a \"create\" operation\nLaunching aiwb-3f2c7833\nError: Failed instance creation: Instance \"aiwb-3f2c7833\" already exists",
+    "hostInfo": {
+      "hostId": "lxc-aiwb-3f2c7833",
+      "displayName": "aiwb-3f2c7833",
+      "capabilities": [
+        "exec",
+        "fs"
+      ],
+      "ip": null
+    }
+  },
+  "inst-4597d8726185": {
+    "id": "inst-4597d8726185",
+    "status": "running",
+    "createdAt": 1798310270824,
+    "imageId": "ubuntu-24.04",
+    "size": "small",
+    "name": "aiwb-3f2c7833",
+    "tokenDelivered": true,
+    "endpoint": {
+      "wss": "ws://127.0.0.1:17778/ws"
+    },
+    "failureReason": "Error: Failed deleting instance \"aiwb-3f2c7833\" in project \"default\": Failed creating instance delete operation: Instance is busy running a \"create\" operation\nLaunching aiwb-3f2c7833\nError: Failed instance creation: Instance \"aiwb-3f2c7833\" already exists",
+    "hostInfo": {
+      "hostId": "lxc-aiwb-3f2c7833",
+      "displayName": "aiwb-3f2c7833",
+      "capabilities": [
+        "exec",
+        "fs"
+      ],
+      "ip": "10.30.220.126"
+    }
+  }
+}

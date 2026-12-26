@@ -182,17 +182,54 @@ export function listOperations(): string[] {
  * Provisioner-specific operations. Consulted when service.kind ===
  * 'provisioner'; the host OPERATION_MAP is consulted for every other kind.
  */
+function instId(a: Record<string, unknown>): string {
+  const raw = a.instanceId ?? a.id;
+  if (raw === undefined || raw === null || String(raw).length === 0) {
+    throw new Error('instance id is required (pass args.instanceId or args.id)');
+  }
+  return encodeURIComponent(String(raw));
+}
+
 const PROVISIONER_OPERATION_MAP: Record<string, OperationDef> = {
   provisionInstance: { method: 'POST', path: () => '/v1/instances' },
+  listInstances: { method: 'GET', path: () => '/v1/instances' },
   getInstance: {
     method: 'GET',
-    path: (a) => `/v1/instances/${encodeURIComponent(String(a.id ?? ''))}`,
+    path: (a) => `/v1/instances/${instId(a)}`,
   },
   destroyInstance: {
     method: 'DELETE',
-    path: (a) => `/v1/instances/${encodeURIComponent(String(a.id ?? ''))}`,
+    path: (a) => `/v1/instances/${instId(a)}`,
   },
   listImages: { method: 'GET', path: () => '/v1/images' },
+  execInstance: {
+    method: 'POST',
+    path: (a) => `/v1/instances/${instId(a)}/exec`,
+  },
+  startInstance: {
+    method: 'POST',
+    path: (a) => `/v1/instances/${instId(a)}/start`,
+  },
+  stopInstance: {
+    method: 'POST',
+    path: (a) => `/v1/instances/${instId(a)}/stop`,
+  },
+  suspendInstance: {
+    method: 'POST',
+    path: (a) => `/v1/instances/${instId(a)}/suspend`,
+  },
+  resumeInstance: {
+    method: 'POST',
+    path: (a) => `/v1/instances/${instId(a)}/resume`,
+  },
+  snapshotInstance: {
+    method: 'POST',
+    path: (a) => `/v1/instances/${instId(a)}/snapshot`,
+  },
+  restoreInstance: {
+    method: 'POST',
+    path: (a) => `/v1/instances/${instId(a)}/restore`,
+  },
 };
 
 export function listProvisionerOperations(): string[] {
@@ -505,7 +542,12 @@ export async function callService(
         error: `unknown operation: ${operation} (known: ${listOperations().join(', ')})`,
       };
     }
-    if (!service.capabilities.includes(operation)) {
+    if (isProvisioner) {
+      // Provisioner operations are self-describing via PROVISIONER_OPERATION_MAP.
+      // The .well-known capabilities list is advisory (verbs like 'provision',
+      // 'images') — operation ids are 'provisionInstance', 'listImages', etc.
+      // Skip the name-match check; dispatch through PROVISIONER_OPERATION_MAP.
+    } else if (!service.capabilities.includes(operation)) {
       return {
         ok: false,
         error: `service '${id}' does not declare capability '${operation}'`,

@@ -1,0 +1,24 @@
+{
+  "id": "lxc-provisioner",
+  "name": "LXC Provisioner",
+  "description": "LXC container backend",
+  "owner": { "displayName": "test" },
+  "port": 17779,
+  "token": "prov-token",
+  "wssEndpoint": "ws://127.0.0.1:17778/ws",
+  "scriptTimeoutMs": 300000,
+  "stateFile": "./state/instances.json",
+  "scripts": {
+    "listImages": "./scripts/lxc/list-images.sh",
+    "register":   "./scripts/lxc/register.sh",
+    "status":     "./scripts/lxc/status.sh",
+    "start":      "./scripts/lxc/start.sh",
+    "stop":       "./scripts/lxc/stop.sh",
+    "suspend":    "./scripts/lxc/suspend.sh",
+    "resume":     "./scripts/lxc/resume.sh",
+    "snapshot":   "./scripts/lxc/snapshot.sh",
+    "restore":    "./scripts/lxc/restore.sh",
+    "destroy":    "./scripts/lxc/destroy.sh",
+    "exec":       "./scripts/lxc/exec.sh"
+  }
+}

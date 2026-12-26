@@ -5,6 +5,7 @@ dist-ssr/
 .DS_Store
 .idea/
 .vscode/
+aiwb-host/
 *.swp
 *.bak
 *.new

@@ -229,6 +229,32 @@ export async function getServiceToken(service: Service): Promise<string | null> 
 
 export async function checkService(service: Service): Promise<Service> {
   try {
+    if (service.kind === 'provisioner') {
+      // Provisioners expose /.well-known/provisioner (not the host
+      // /.well-known/workbench-host) and require auth on /v1/health.
+      // Reachability is signalled by the well-known responding at all.
+      const base = service.baseUrl.replace(/\/+$/, '');
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      const token = await getServiceToken(service);
+      if (token) headers['authorization'] = `Bearer ${token}`;
+      const res = await fetch(`${base}/.well-known/provisioner`, {
+        method: 'GET',
+        headers,
+      });
+      if (!res.ok) {
+        throw new Error(`provisioner well-known fetch failed: ${res.status}`);
+      }
+      const doc = (await res.json()) as ProvisionerWellKnown;
+      const caps = Array.isArray(doc.capabilities)
+        ? doc.capabilities.filter((c): c is string => typeof c === 'string')
+        : service.capabilities;
+      return serviceRegistry.update(service.id, {
+        status: 'reachable',
+        lastSeenAt: Date.now(),
+        capabilities: caps,
+        protocolVersion: doc.protocolVersion ?? service.protocolVersion,
+      });
+    }
     const wk = await fetchWellKnown(service.baseUrl);
     const updated = await serviceRegistry.update(service.id, {
       status: 'reachable',

@@ -73,7 +73,7 @@
 ### NOW {aiwb-window-now}
 > description: "Phase 0008 round 1 — wss:// transport adapter for callService"
 > type: sprint-window
-> status: active
+> status: done
 > goal: "callService dispatches http:// and wss:// through the same interface; mock-wss covers the workbench-host protocol over WebSocket; tests pass."
 > tasks: [aiwb-task-0001, aiwb-task-0002, aiwb-task-0003, aiwb-task-0004, aiwb-task-0005]
 > unblocks: [aiwb-phase-0001]
@@ -115,112 +115,110 @@
 
 ### GLOBAL {state-global-0001}
 > current_phase: aiwb-phase-0008
-> ai_focus: Fix cycle test round 3 — token format mismatch (mock-inst-token-* vs tok-*) + openWssClient hardening
-> iteration_goal: "Align mock-provisioner's token format with mock-wss's accept rule (Option A: emit 'tok-<hex>'). Harden openWssClient to reject on close-before-open. Get 39/39."
+> ai_focus: Fix provisionHost to accept 'running' + call.ts arg-key fallback
+> iteration_goal: provisionHost poll accepts both 'ready' and 'running' as success. call.ts uses args.instanceId ?? args.id for instance path building. Container-exists-but-timed-out case is fixed; the real LXC flow provisions end-to-end.
 > iteration_instructions: |
-  FIX ROUND 3. Cycle test STILL fails at "exec over provisioned wss — timeout".
-  Debug output shows the actual issue:
+  FIX ROUND. Two critical bugs from live LXC provisioner test.
   
-    [DEBUG] cycle: {"wss":"ws://127.0.0.1:17778/ws","token":"mock-inst-token-40edc85b9d6e"}
+  State file evidence (state/instances.json):
+    - inst-eb103ffaca56: status='running', token='tok-203cf3f3c7904fae82289f6c',
+      IP 10.30.220.235, hostInfo complete, tokenDelivered=true, no failureReason
+    - lxc ls confirms: aiwb-e04abaf6 RUNNING at 10.30.220.235
+    - Container IS running. provisionHost timed out at 180s.
   
-  Manual ws connect with that token:
-    OPEN — token accepted (WS handshake succeeded)
-    CLOSE code= 4401     (server immediately closes with 4401 — auth rejected)
+  === BUG A (blocking): provisionHost polls for 'ready', LXC returns 'running'
   
-  So mock-wss ACCEPTS the WS handshake but REJECTS the token in its
-  connection handler. The URL is correct (17778 matches mock-wss port).
+  In tools.ts provisionHost handler, the poll loop:
   
-  Root cause: token FORMAT mismatch between the two mocks.
+    if (data.status === 'ready') { /* done, capture token/endpoint/hostInfo */ }
+    if (data.status === 'failed') { /* error */ }
+    // else keep polling
   
-    - mock-provisioner issues: mock-inst-token-<hex>  (16 hex chars)
-    - mock-wss accepts:        test-token (MOCK_TOKEN) OR tok-* prefix
-                               (from round 1 patch)
+  Mock provisioner transitions provisioning -> ready.
+  LXC provisioner transitions provisioning -> running.
   
-  mock-inst-token-... doesn't match either accepted pattern → 4401.
+  So for LXC, provisionHost polls 180s, sees 'running' each time, ignores
+  it (because it's not 'ready'), and times out. The token (delivered once
+  on the first 'running' poll) is lost.
   
-  FIX (pick one — option A preferred for clean semantics):
+  FIX: change the ready check to accept both:
   
-  A) Change mock-provisioner's token format to 'tok-<hex>'.
-  
-     In scripts/mock-provisioner.mjs, find where the instance token is
-     generated (probably like `'mock-inst-token-' + randomHex()`). Change
-     the prefix to `'tok-'`. Keep the random portion.
-  
-     Result: mock-wss's round-1 accept rule ('tok-*' prefix) now matches.
-  
-  B) Change mock-wss's accept rule to also accept 'mock-inst-token-*' prefix.
-  
-     In scripts/mock-wss.mjs, find the accept check. Currently something like:
-       if (token !== MOCK_TOKEN && !token.startsWith('tok-')) { ws.close(4401); }
-     Add:
-       || token.startsWith('mock-inst-token-')
-     (or use a broader 'mock-inst-' prefix).
-  
-     This is more invasive but leaves token format unchanged.
-  
-  Option A is cleanest — one file, one prefix change, no ambiguity about what mock-wss accepts.
-  
-  ALSO (regardless of A or B): harden openWssClient so "open then immediate
-  close" fails fast instead of timing out.
-  
-  In scripts/test-services.mjs, find the local openWssClient function (the one
-  called at line ~320: `const c = await openWssClient(cycleReady.endpoint.wss,
-  cycleReady.token);`). Replace with a version that:
-  
-    1. Resolves on 'open'
-    2. BUT also: after resolve, if 'close' fires within the first 500ms, log
-       the close code and treat the connection as failed (reject via a
-       subsequent c.call failure is fine, but logging the close code helps
-       future debugging)
-    3. On 'close' BEFORE open → reject immediately with the close code
-    4. On 'error' before open → reject with the error message
-  
-  Actually the more important part is #3: pre-open close rejection. Without it,
-  a wrong token hangs the promise until timeout instead of failing fast with
-  "close code 4401".
-  
-  Example hardened version:
-  
-    function openWssClient(url, token) {
-      return new Promise((resolve, reject) => {
-        const ws = new WebSocket(url, ['bearer', token]);
-        let settled = false;
-        const t = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          reject(new Error('openWssClient timeout (5s, no open)'));
-        }, 5000);
-        ws.addEventListener('open', () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(t);
-          resolve(ws);
-        });
-        ws.addEventListener('close', (e) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(t);
-          reject(new Error('openWssClient closed before open: code=' + e.code + ' reason=' + e.reason));
-        });
-        ws.addEventListener('error', (e) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(t);
-          reject(new Error('openWssClient error: ' + (e.message || 'unknown')));
-        });
-      });
+    if (data.status === 'ready' || data.status === 'running') {
+      // success — capture token/endpoint/hostInfo, register service
     }
   
-  After fixing:
-    node scripts/test-services.mjs  → expect 39/39
+  Also check — after state becomes 'running', the token may have been
+  delivered on this response OR a previous one. If the record already has
+  tokenDelivered:true (from a previous poll in the same loop that we
+  missed?), retry with a token capture ONCE more. The mock's one-shot
+  semantics mean:
+    - 1st response after ready: has token
+    - 2nd response after ready: no token
+    Since we now recognize 'running' as ready, the FIRST 'running' response
+    IS where the token appears. We just need to accept that status.
   
-  Also re-run: npm test (7/7) + npm run tsc.
+  === BUG B (blocking): call.ts getInstance/destroyInstance arg key mismatch
   
-  Do NOT change unrelated code. Touch only:
-    scripts/mock-provisioner.mjs (Option A)
-    OR scripts/mock-wss.mjs (Option B)
-    AND scripts/test-services.mjs (openWssClient hardening)
-> context_files: [aiwb-file-0082, aiwb-file-0087, aiwb-file-0088, aiwb-file-0086]
+  Trace shows:
+    callService('lxc-provisioner', 'getInstance', { instanceId: 'inst-eb103…' })
+    → HTTP 404: /v1/instances/   (empty id)
+  
+  But provisionHost internally:
+    callService('lxc-provisioner', 'getInstance', { id: instanceId })
+    → GET /v1/instances/inst-eb103…  → 200
+  
+  So the tool call uses `instanceId` key but call.ts's path builder
+  looks for `id`. FIX:
+  
+  In src/services/call.ts, find the provisioner operation path builders.
+  For getInstance and destroyInstance (and any /v1/instances/{id} path),
+  use:
+    const iid = args.instanceId ?? args.id;
+    // path: `/v1/instances/${iid}`
+  
+  For provisionInstance → POST /v1/instances (no id in path)
+  For listImages → GET /v1/images (no id in path)
+  For any new operations (exec, start, stop, etc.) that take an instance
+  id — same treatment: `args.instanceId ?? args.id`.
+  
+  === OPTIONAL (do if trivial, otherwise skip):
+  
+  C) Add more provisioner operations matching what call.ts advertises.
+     Check scripts/provisioner.mjs for actual routes:
+     - Does it support GET /v1/instances (list)?  → add operation 'listInstances'
+     - Does it support POST /v1/instances/{id}/actions/exec?  → add 'execInstance'
+     - Does it support start/stop/suspend/resume/snapshot/restore?
+     If yes, add them to PROVISIONER_OPERATIONS with matching paths.
+  
+  D) Handle register.sh timeout in provisioner.mjs gracefully.
+     From state file: inst-20cac8b2fc1c shows status='running' but
+     failureReason='register timed out after 120000ms'. The container IS
+     running. So the failure is "register.sh didn't finish in time" not
+     "container doesn't exist".
+     - Bump scriptTimeoutMs in provisioner.lxc.config.json to 300000 (5 min)
+     - OR catch register timeout in provisioner.mjs and check status.sh — if
+       running, mark the record as ready (not failed) despite the timeout
+  
+  VERIFY AFTER FIX:
+  
+    1. Retry from chat: "provision an LXC container using the lxc-provisioner"
+       → cost gate appears → approve
+       → poll should reach 'running' and provisionHost should complete
+       → new service prov-inst-xxx appears in Services panel with token stored
+       → lxc ls confirms container created
+  
+    2. If the current orphan container exists (aiwb-e04abaf6 with tok-203cf3f3):
+       destroy it first via `callService('lxc-provisioner', 'destroyInstance',
+       { instanceId: 'inst-eb103ffaca56' })` — or from terminal:
+       `lxc delete aiwb-e04abaf6 --force` — then retry provisionHost fresh.
+  
+  CONSTRAINTS:
+    - Patch src/ai/tools.ts (provisionHost poll loop)
+    - Patch src/services/call.ts (arg key fallback)
+    - Optionally: provisioner.lxc.config.json (timeout), scripts/provisioner.mjs
+    - Do NOT touch mock-*.mjs, wss.ts, tests
+    - Keep both 'ready' and 'running' accepted so mock tests still pass
+> context_files: [aiwb-file-0037, aiwb-file-0083, aiwb-file-0076, aiwb-file-0089, aiwb-file-0090]
 > last_build_id: ""
 > last_build_status: success
 
@@ -367,7 +365,7 @@
 ### aiwb-phase-0008 {aiwb-phase-0008}
 > type: phase
 > description: "Provisioner + wss:// remote transport — workbench-side provisioning of aiwb-host instances via a REST provisioner, with WebSocket transport for remote reach."
-> status: pending
+> status: done
 > tags: provisioners,remote,wss
 > depends_on: aiwb-phase-0007
 > acceptance: |
@@ -1180,6 +1178,76 @@
 > include: full
 > status: active
 
+### aiwb-file-0089 {aiwb-file-0089}
+> type: file
+> path: scripts/provisioner.mjs
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0090 {aiwb-file-0090}
+> type: file
+> path: provisioner.lxc.config.json
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0091 {aiwb-file-0091}
+> type: file
+> path: scripts/lxc/register.sh
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0092 {aiwb-file-0092}
+> type: file
+> path: scripts/lxc/start.sh
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0093 {aiwb-file-0093}
+> type: file
+> path: scripts/lxc/status.sh
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0094 {aiwb-file-0094}
+> type: file
+> path: scripts/lxc/stop.sh
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0095 {aiwb-file-0095}
+> type: file
+> path: scripts/lxc/destroy.sh
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0096 {aiwb-file-0096}
+> type: file
+> path: scripts/lxc/list-images.sh
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0097 {aiwb-file-0097}
+> type: file
+> path: scripts/lxc/exec.sh
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0098 {aiwb-file-0098}
+> type: file
+> path: state/instances.json
+> role: target
+> include: full
+> status: active
+
 ## SPEC {auto-spec-0001}
 
 ### PROJECT_RULES {aiwb-spec-0001}
@@ -1366,6 +1434,7 @@
 ## CHANGELOG {astwb-changelog-0001}
 > description: "reverse-chronological.                            > format: - YYYY-MM-DD · author · NODE_ID · summary"
 > entries: |
+  Phase 0008 complete: wss transport + provisioner Service kind + provisionHost/destroyHost + cost gate + mock provisioner. 39/39 tests pass (full cycle: provision -> exec via wss -> destroy). Workbench can drive any provisioner that implements /.well-known/provisioner + /v1/instances REST contract. Cost gate is a distinct high-trust tier shown before provisioning. Real host wss support and real provisioner implementations are separate repos.
   Phase 0007 (Path B) complete — Service registry + AI tools. src/services/{types,registry,discover,http,call}.ts, mock-host.mjs, test-services.mjs. net:service:<id> permission class. Tools: listServices, getService, callService, installService. Verified end-to-end: workbench installs aiwb-host at http://127.0.0.1:7777 via chat, calls exec, gets stdout. Localhost Service model proven.
   2026-12-22 · ai · 766bb1676cef · OPFS download feature shipped (files.tsx + styles.css via develop→accept)
   v1.0 SHIPPED. Full loop verified end-to-end: chat → AI authors sandbox → install dialog (view code) → install → enqueue → permission gate → approve → WASM/API compute → result → AI summarizes. Verified with: helloorld, file-indexer (3 files), csv-profiler (opfs:write gate), local-transcriber (126s MP3 → 34-segment Whisper tiny transcript fully local). All 4 success criteria in GOAL met.

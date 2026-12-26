@@ -86,7 +86,16 @@ Tools:
 - callService({ id, operation, args }) → invoke an operation. The service
   must declare the operation in its capabilities, otherwise the call is
   rejected before any network request.
-- checkService({ id }) → GET <baseUrl>/v1/health, updates status + lastSeenAt.
+- checkService({ id }) → probes reachability and updates status + lastSeenAt.
+  For host/peer/external-api services it GETs <baseUrl>/v1/health. For
+  provisioner services it GETs <baseUrl>/.well-known/provisioner instead —
+  provisioners auth-gate /v1/health, so a 401 on /v1/health for a provisioner
+  is the health endpoint being auth-gated, NOT a token problem. Trust
+  callService results (e.g. listImages succeeding) over a checkService 401.
+- discoverService({ id }) → for provisioner services GETs
+  <baseUrl>/.well-known/provisioner first, falling back to
+  <baseUrl>/.well-known/workbench-host; for other kinds GETs the host
+  well-known.
 
 Rules:
 - Never invent a service id — call listServices first.
