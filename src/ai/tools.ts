@@ -333,6 +333,8 @@ const provisionHostHandler: ToolHandler = async (args) => {
         ok: true,
         data: {
           requiresConfirmation: true,
+          executed: false,
+          status: 'awaiting_approval',
           action: 'provisionHost',
           provisionerId,
           imageId,
@@ -342,16 +344,24 @@ const provisionHostHandler: ToolHandler = async (args) => {
           autoDestroyAfterSec:
             typeof autoDestroyAfterSec === 'number' ? autoDestroyAfterSec : undefined,
           costPerHour,
+          message:
+            'NOT PROVISIONED — provisioning requires user approval (charges ' +
+            'may apply). No instance was created. Re-call with approved:true ' +
+            'after the user approves.',
         },
       };
     }
 
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:provision] provisionInstance', { provisionerId, imageId, size, name: instanceName, caps });
     const createRes = await callServiceOp(provisionerId, 'provisionInstance', {
       imageId,
       size,
       name: instanceName,
       capabilities: caps,
     });
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:provision] provisionInstance result', createRes);
     if (!createRes.ok) {
       return { ok: false, error: 'provisionInstance failed: ' + (createRes.error || 'unknown') };
     }
@@ -364,12 +374,14 @@ const provisionHostHandler: ToolHandler = async (args) => {
     // Poll until ready (or failed / timeout).
     const deadline = Date.now() + PROVISION_POLL_TIMEOUT_MS;
     let ready: {
-      endpoint?: { wss?: string };
+      endpoint?: { wss?: string; baseUrl?: string };
       token?: string;
       hostInfo?: { hostId?: string; displayName?: string; capabilities?: string[] };
     } | null = null;
     while (Date.now() < deadline) {
       const getRes = await callServiceOp(provisionerId, 'getInstance', { id: instanceId });
+      // eslint-disable-next-line no-console
+      console.debug('[aiwb:provision] getInstance poll', instanceId, getRes.ok ? getRes.data : getRes.error);
       if (!getRes.ok) {
         return {
           ok: false,
@@ -379,7 +391,7 @@ const provisionHostHandler: ToolHandler = async (args) => {
       }
       const inst = getRes.data as {
         status?: string;
-        endpoint?: { wss?: string };
+        endpoint?: { wss?: string; baseUrl?: string };
         token?: string;
         hostInfo?: { hostId?: string; displayName?: string; capabilities?: string[] };
         failureReason?: string;
@@ -388,6 +400,13 @@ const provisionHostHandler: ToolHandler = async (args) => {
         return {
           ok: false,
           error: 'provision failed: ' + (inst.failureReason || 'unknown'),
+          data: { instanceId },
+        };
+      }
+      if (inst?.status === 'degraded') {
+        return {
+          ok: false,
+          error: 'provision degraded: ' + (inst.failureReason || 'unknown'),
           data: { instanceId },
         };
       }
@@ -412,19 +431,70 @@ const provisionHostHandler: ToolHandler = async (args) => {
         data: { instanceId },
       };
     }
+    // The provisioner reports the container's own bridge IP as the endpoint.
+    // The networks are reachable, so no host-side proxy device is used and
+    // no private-IP warning is emitted.
     const serviceId = 'prov-' + instanceId;
+    // The provisioner's register.sh / status.sh now advertise the full
+    // normalized capability set (exec.run, files.*, serve.*, peers.*,
+    // workspaces.*). Fall back to the full set when the provisioner omits
+    // hostInfo.capabilities so the callService gate doesn't reject
+    // workspaces.create / files.delete / serve.stop on a freshly provisioned
+    // host that actually supports them.
+    const DEFAULT_HOST_CAPS = [
+      'exec.run',
+      'files.read',
+      'files.write',
+      'files.delete',
+      'files.mkdir',
+      'files.list',
+      'serve.start',
+      'serve.list',
+      'serve.stop',
+      'serve.stopAll',
+      'peers.list',
+      'peers.invite',
+      'peers.accept',
+      'peers.reject',
+      'peers.revoke',
+      'workspaces.list',
+      'workspaces.get',
+      'workspaces.create',
+      'workspaces.delete',
+    ];
     const hostCaps = Array.isArray(ready.hostInfo?.capabilities)
       ? ready.hostInfo!.capabilities!.filter((c): c is string => typeof c === 'string')
-      : ['exec', 'fs', 'serve', 'peers'];
+      : DEFAULT_HOST_CAPS;
     const tokenRef = `service:${serviceId}:token`;
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:provision] registering service', {
+      serviceId,
+      hostCaps,
+      endpoint: ready.endpoint,
+      hasToken: typeof ready.token === 'string' && ready.token.length > 0,
+    });
+    // Prefer the HTTP baseUrl for discovery/health probes when the
+    // provisioner supplied one; fall back to the wss endpoint (callService
+    // routes wss:// through the WebSocket transport).
+    const httpBase =
+      typeof ready.endpoint?.baseUrl === 'string' && ready.endpoint.baseUrl.length > 0
+        ? ready.endpoint.baseUrl
+        : wss;
+    // Normalize short scope names ("exec", "fs:read", ...) to dotted
+    // operation names (exec.run, files.read, ...) so the callService gate
+    // accepts them. Already-dotted names pass through unchanged.
+    const { normalizeCapabilities } = await import('../services/call');
+    const normalizedCaps = normalizeCapabilities(hostCaps);
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:provision] normalizedCaps', normalizedCaps);
     await serviceRegistry.register({
       id: serviceId,
       name: ready.hostInfo?.displayName || instanceName,
       description: `Provisioned by ${provisionerId} (${imageId}/${size})`,
       kind: 'provisioned-host',
-      baseUrl: wss,
+      baseUrl: httpBase,
       owner: 'third-party',
-      capabilities: hostCaps,
+      capabilities: normalizedCaps,
       addedAt: Date.now(),
       lastSeenAt: Date.now(),
       status: 'unchecked',
@@ -437,7 +507,25 @@ const provisionHostHandler: ToolHandler = async (args) => {
       costEstimate: { size, image: imageId },
     });
     if (typeof ready.token === 'string' && ready.token.length > 0) {
+      // eslint-disable-next-line no-console
+      console.debug('[aiwb:provision] storing token for', serviceId, 'len=' + ready.token.length);
       await storeServiceToken(serviceId, ready.token);
+    } else {
+      // Fail loudly: a ready instance with no token means the workbench
+      // cannot authenticate to the host (every /v1 call 401s). This used to
+      // be a silent skip — the service was registered with a tokenRef but no
+      // stored token, and the first files.write failed with 401. Surface it
+      // so the caller can re-fetch the token (getInstance now re-delivers it
+      // on every poll) instead of registering a dead service.
+      return {
+        ok: false,
+        error:
+          'provisioner returned a ready instance without a token — cannot ' +
+          'authenticate to the host. Re-run provisionHost (getInstance now ' +
+          're-delivers the token on every poll) or set the token manually in ' +
+          'the Services drawer.',
+        data: { instanceId, serviceId },
+      };
     }
 
     if (typeof autoDestroyAfterSec === 'number' && autoDestroyAfterSec > 0) {
@@ -485,6 +573,9 @@ const destroyHostHandler: ToolHandler = async (args) => {
       id: instanceId,
     });
     if (!res.ok) {
+      // Do NOT remove the service record when the backend destroy failed —
+      // that is how the chat claimed "removed" while `lxc ls` still showed
+      // the container running. Keep the record so the user can retry.
       return { ok: false, error: 'destroyInstance failed: ' + (res.error || 'unknown') };
     }
     const serviceId = 'prov-' + instanceId;
@@ -549,12 +640,18 @@ const enqueueTaskHandler: ToolHandler = async (args) => {
         ok: true,
         data: {
           requiresConfirmation: true,
+          executed: false,
+          status: 'awaiting_approval',
           action: 'run',
           sandboxId,
           params: taskParams,
           prompt: taskPrompt,
           permissions: sb.permissions,
           riskyPermissions: risky,
+          message:
+            'NOT RUN — this sandbox declares risky permissions and requires ' +
+            'user approval. No task was enqueued. Re-call with approved:true ' +
+            'after the user approves.',
         },
       };
     }
@@ -811,10 +908,15 @@ const createSandboxHandler: ToolHandler = async (args) => {
     ok: true,
     data: {
       requiresConfirmation: true,
+      executed: false,
+      status: 'awaiting_approval',
       manifest: parsed,
       script,
       byteSize: script.length,
       scriptLineCount: script.split('\n').length,
+      message:
+        'NOT INSTALLED — the user must review and approve this sandbox before ' +
+        'it is registered. Nothing was registered yet.',
     },
   };
 };
@@ -907,6 +1009,8 @@ const callServiceHandler: ToolHandler = async (args) => {
     if (!service) {
       return { ok: false, error: 'service not found: ' + id };
     }
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:callService] tool', { id, operation, args: payload, approved, service: { kind: service.kind, baseUrl: service.baseUrl, capabilities: service.capabilities, tokenRef: service.tokenRef } });
     if (
       service.kind !== 'provisioner' &&
       service.kind !== 'provisioned-host' &&
@@ -914,9 +1018,26 @@ const callServiceHandler: ToolHandler = async (args) => {
     ) {
       return {
         ok: false,
-        error: `service '${id}' does not declare capability '${operation}'`,
+        error:
+          `service '${id}' does not declare capability '${operation}' — ` +
+          'click Discover on the service in the Services drawer to refresh ' +
+          'its capabilities from the host, then retry.',
       };
     }
+    // NOTE: provisioned-host services are gated by callService() itself
+    // (which checks service.capabilities against the operation name). The
+    // short-circuit above only skips the check for provisioner/provisioned-host
+    // kinds so the provisioner's short-verb capabilities ('provision','exec')
+    // don't block its own operations. For provisioned-host, callService still
+    // enforces the capability list — see src/services/call.ts.
+    //
+    // IMPORTANT: a provisioned-host record created BEFORE the capability list
+    // was widened (register.sh/status.sh used to advertise only exec.run,
+    // files.read/write/list, serve.start, peers.list) will still reject
+    // workspaces.create / files.delete / serve.stop with "does not declare
+    // capability" even though the host supports them. Re-run discoverService
+    // on the service (Services drawer → Discover) to refresh its capabilities
+    // from the host's /.well-known/workbench-host, or re-provision.
 
     if (
       requiresWorkspace(operation) &&
@@ -948,21 +1069,58 @@ const callServiceHandler: ToolHandler = async (args) => {
 
     const risky = isRiskyServiceOperation(operation) ? [operation] : [];
     if (risky.length > 0 && approved !== true) {
+      // eslint-disable-next-line no-console
+      console.debug('[aiwb:callService] requiresConfirmation', { id, operation, risky });
+      // Pre-flight the capability gate BEFORE asking for approval. If the
+      // service record doesn't declare the operation, the user would click
+      // Approve and then get a capability-gate rejection — a confusing
+      // "I approved it and it failed" round-trip. Reject up front instead so
+      // the model can tell the user to click Discover first.
+      if (
+        service.kind !== 'provisioner' &&
+        service.kind !== 'provisioned-host' &&
+        !service.capabilities.includes(operation)
+      ) {
+        return {
+          ok: false,
+          error:
+            `service '${id}' does not declare capability '${operation}' — ` +
+            'click Discover on the service in the Services drawer to refresh ' +
+            'its capabilities from the host, then retry.',
+        };
+      }
       return {
         ok: true,
         data: {
           requiresConfirmation: true,
+          // Explicitly mark that NOTHING has been executed yet. The old
+          // shape (ok:true + requiresConfirmation) was read by the model as
+          // "the call succeeded" — it then reported files.write/pwd as
+          // "passed" when no request had been sent. `executed:false` and
+          // `status:'awaiting_approval'` make it unambiguous that this is a
+          // gate, not a result.
+          executed: false,
+          status: 'awaiting_approval',
           action: 'callService',
           id,
           operation,
           args: payload,
           capabilities: service.capabilities,
           riskyCapabilities: risky,
+          message:
+            `NOT EXECUTED — '${operation}' on '${id}' requires user approval. ` +
+            'No network request was made. Re-call with approved:true after ' +
+            'the user approves.',
         },
       };
     }
 
-    return await callServiceOp(id, operation, payload);
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:callService] invoking callServiceOp', { id, operation, payload, approved });
+    const result = await callServiceOp(id, operation, payload);
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:callService] result', { id, operation, ok: result.ok, error: result.error, result });
+    return result;
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
@@ -1088,11 +1246,16 @@ const discoverServiceHandler: ToolHandler = async (args) => {
 
 const getServiceCallTraceHandler: ToolHandler = async (args) => {
   try {
-    const { limit } = (args ?? {}) as { limit?: unknown };
+    const { limit, includeDiag } = (args ?? {}) as { limit?: unknown; includeDiag?: unknown };
     const all = getServiceCallTrace();
     const n =
       typeof limit === 'number' && limit > 0 ? Math.floor(limit) : all.length;
-    return { ok: true, data: all.slice(-n) };
+    const out: Record<string, unknown> = { trace: all.slice(-n) };
+    if (includeDiag === true) {
+      const { getDiagLog } = await import('../services/call');
+      out.diag = getDiagLog().slice(-n);
+    }
+    return { ok: true, data: out };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
@@ -1689,6 +1852,13 @@ export const TOOLS: ToolDef[] = [
         limit: {
           type: 'number',
           description: 'Return only the last N entries (default: all).',
+        },
+        includeDiag: {
+          type: 'boolean',
+          description:
+            'Also include the full diagnostic log (every fetch, token lookup, ' +
+            'capability gate decision, wss frame). Use this to trace exactly ' +
+            'what happened when a call appears to do nothing.',
         },
       },
       required: [],

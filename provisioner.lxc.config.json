@@ -5,7 +5,7 @@
   "owner": { "displayName": "test" },
   "port": 17779,
   "token": "prov-token",
-  "wssEndpoint": "ws://127.0.0.1:17778/ws",
+  "wssEndpoint": "",
   "scriptTimeoutMs": 300000,
   "stateFile": "./state/instances.json",
   "scripts": {

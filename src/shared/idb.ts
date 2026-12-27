@@ -49,7 +49,7 @@ export interface HaukiDB extends DBSchema {
 }
 
 const DB_NAME = 'hauki';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 
 let dbPromise: Promise<IDBPDatabase<HaukiDB>> | null = null;
 
@@ -85,6 +85,11 @@ export function getDb(): Promise<IDBPDatabase<HaukiDB>> {
           chats.createIndex('by-updated', 'updatedAt');
         }
         if (oldVersion < 4 && !db.objectStoreNames.contains('services')) {
+          db.createObjectStore('services', { keyPath: 'id' });
+        }
+        // v5: no schema change — bump only to force a clean upgrade path for
+        // installs that were created at v4 before the services store existed.
+        if (oldVersion < 5 && !db.objectStoreNames.contains('services')) {
           db.createObjectStore('services', { keyPath: 'id' });
         }
       },

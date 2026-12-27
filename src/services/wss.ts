@@ -118,6 +118,8 @@ async function closeEntry(entry: PoolEntry): Promise<void> {
 
 function createEntry(baseUrl: string, token: string): PoolEntry {
   const protocols = token ? ['bearer', token] : ['bearer'];
+  // eslint-disable-next-line no-console
+  console.debug(`[aiwb:wss] connecting ${baseUrl} (token=${token ? 'yes' : 'NO'})`);
   const ws = new WebSocket(baseUrl, protocols);
 
   const entry: PoolEntry = {
@@ -133,11 +135,15 @@ function createEntry(baseUrl: string, token: string): PoolEntry {
     const onOpen = () => {
       if (settled) return;
       settled = true;
+      // eslint-disable-next-line no-console
+      console.debug(`[aiwb:wss] OPEN ${baseUrl}`);
       resolve();
     };
-    const onError = () => {
+    const onError = (ev: Event) => {
       if (settled) return;
       settled = true;
+      // eslint-disable-next-line no-console
+      console.error(`[aiwb:wss] ERROR ${baseUrl}`, ev);
       reject(new Error(`wss connection failed: ${baseUrl}`));
     };
     ws.addEventListener('open', onOpen, { once: true });
@@ -148,8 +154,12 @@ function createEntry(baseUrl: string, token: string): PoolEntry {
     let frame: Record<string, unknown>;
     try {
       const raw = typeof ev.data === 'string' ? ev.data : String(ev.data);
+      // eslint-disable-next-line no-console
+      console.debug(`[aiwb:wss] RECV ${baseUrl} ${raw.slice(0, 300)}`);
       frame = JSON.parse(raw) as Record<string, unknown>;
     } catch {
+      // eslint-disable-next-line no-console
+      console.error(`[aiwb:wss] RECV unparseable frame from ${baseUrl}`);
       return;
     }
     const id = typeof frame.id === 'string' ? frame.id : '';
@@ -202,7 +212,9 @@ function createEntry(baseUrl: string, token: string): PoolEntry {
     armIdle(entry);
   });
 
-  ws.addEventListener('close', () => {
+  ws.addEventListener('close', (ev: CloseEvent) => {
+    // eslint-disable-next-line no-console
+    console.debug(`[aiwb:wss] CLOSE ${baseUrl} code=${ev.code} reason=${ev.reason}`);
     entry.closed = true;
     clearIdle(entry);
     rejectAllPending(entry, new Error('wss connection closed'));
@@ -263,6 +275,8 @@ export async function openWss(baseUrl: string, token: string): Promise<WssClient
 
       return new Promise<WssResponse>((resolve, reject) => {
         const timer = setTimeout(() => {
+          // eslint-disable-next-line no-console
+          console.error(`[aiwb:wss] TIMEOUT ${url} ${method} ${path} after ${timeoutMs}ms`);
           entry.pending.delete(id);
           reject(new Error(`wss request timed out after ${timeoutMs}ms`));
           armIdle(entry);
@@ -278,8 +292,13 @@ export async function openWss(baseUrl: string, token: string): Promise<WssClient
         });
 
         try {
-          entry.ws.send(JSON.stringify(frame));
+          const payload = JSON.stringify(frame);
+          // eslint-disable-next-line no-console
+          console.debug(`[aiwb:wss] SEND ${url} ${payload.slice(0, 300)}`);
+          entry.ws.send(payload);
         } catch (e) {
+          // eslint-disable-next-line no-console
+          console.error(`[aiwb:wss] SEND FAILED ${url}`, e);
           entry.pending.delete(id);
           clearTimeout(timer);
           reject(e instanceof Error ? e : new Error(String(e)));
@@ -299,7 +318,11 @@ export async function openWss(baseUrl: string, token: string): Promise<WssClient
   };
 
   // Eagerly establish the connection so auth failures surface at open time.
+  // eslint-disable-next-line no-console
+  console.debug(`[aiwb:wss] openWss(${url}) awaiting connection…`);
   await getEntry(url, token);
+  // eslint-disable-next-line no-console
+  console.debug(`[aiwb:wss] openWss(${url}) connected`);
   return client;
 }
 

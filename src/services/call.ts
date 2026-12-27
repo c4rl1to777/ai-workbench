@@ -52,26 +52,114 @@ export interface ServiceCallTrace {
 const TRACE_LIMIT = 200;
 const traceLog: ServiceCallTrace[] = [];
 
-function pushTrace(trace: ServiceCallTrace): void {
-  traceLog.push(trace);
-  if (traceLog.length > TRACE_LIMIT) {
-    traceLog.splice(0, traceLog.length - TRACE_LIMIT);
+// ── Global diagnostic log ────────────────────────────────────────────────
+// Every service call, discovery probe, token resolution and capability gate
+// decision is appended here so the user can see 100% of what happened in the
+// browser. Exposed on window.__aiwbLog and via the getServiceCallTrace tool.
+export interface DiagEntry {
+  ts: number;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  tag: string;
+  message: string;
+  data?: unknown;
+}
+
+const DIAG_LIMIT = 2000;
+const diagLog: DiagEntry[] = [];
+
+export function diag(
+  level: DiagEntry['level'],
+  tag: string,
+  message: string,
+  data?: unknown,
+): void {
+  const entry: DiagEntry = { ts: Date.now(), level, tag, message, data };
+  diagLog.push(entry);
+  if (diagLog.length > DIAG_LIMIT) {
+    diagLog.splice(0, diagLog.length - DIAG_LIMIT);
   }
   try {
+    const fn =
+      level === 'error'
+        ? console.error
+        : level === 'warn'
+          ? console.warn
+          : console.debug;
     // eslint-disable-next-line no-console
-    console.debug(
-      `[service-call] ${trace.operation} ${trace.method} ${trace.url} -> ` +
-        `${trace.httpStatus ?? 'ERR'} (${trace.durationMs}ms)` +
-        (trace.error ? ` error=${trace.error}` : ''),
-      trace,
-    );
+    fn(`[aiwb:${tag}] ${message}`, data ?? '');
+  } catch {
+    /* ignore */
+  }
+  try {
+    const g = globalThis as any;
+    if (!g.__aiwbLog) g.__aiwbLog = [];
+    g.__aiwbLog.push(entry);
+    if (g.__aiwbLog.length > DIAG_LIMIT) {
+      g.__aiwbLog.splice(0, g.__aiwbLog.length - DIAG_LIMIT);
+    }
   } catch {
     /* ignore */
   }
 }
 
+export function getDiagLog(): DiagEntry[] {
+  return diagLog.slice();
+}
+
+export function clearDiagLog(): void {
+  diagLog.length = 0;
+  try {
+    const g = globalThis as any;
+    if (g.__aiwbLog) g.__aiwbLog.length = 0;
+  } catch {
+    /* ignore */
+  }
+}
+
+function pushTrace(trace: ServiceCallTrace): void {
+  traceLog.push(trace);
+  if (traceLog.length > TRACE_LIMIT) {
+    traceLog.splice(0, traceLog.length - TRACE_LIMIT);
+  }
+  diag(
+    trace.error ? 'error' : 'info',
+    'service-call',
+    `${trace.operation} ${trace.method} ${trace.url} -> ` +
+      `${trace.httpStatus ?? 'ERR'} (${trace.durationMs}ms)` +
+      (trace.error ? ` error=${trace.error}` : '') +
+      ` hadToken=${trace.hadToken}`,
+    trace,
+  );
+}
+
 export function getServiceCallTrace(): ServiceCallTrace[] {
   return traceLog.slice();
+}
+
+// Expose the trace on window too, so the user can inspect it from the
+// browser console without going through a tool call:
+//   __aiwbGetTrace()  → array of ServiceCallTrace
+//   __aiwbGetDiag()   → array of DiagEntry (already exposed above)
+try {
+  const g = globalThis as any;
+  if (typeof g === 'object') {
+    g.__aiwbGetTrace = getServiceCallTrace;
+    g.__aiwbClearTrace = clearServiceCallTrace;
+  }
+} catch {
+  /* ignore */
+}
+
+// Expose the diagnostic log on window for the browser console.
+try {
+  const g = globalThis as any;
+  if (typeof g === 'object') {
+    g.__aiwbDiag = diag;
+    g.__aiwbGetDiag = getDiagLog;
+    g.__aiwbClearDiag = clearDiagLog;
+  }
+} catch {
+  /* ignore */
 }
 
 export function clearServiceCallTrace(): void {
@@ -275,6 +363,9 @@ export const SCOPE_TO_OPERATIONS: Record<string, string[]> = {
   'fs:read': ['files.read'],
   'fs:write': ['files.write', 'files.delete', 'files.mkdir'],
   'fs:list': ['files.list'],
+  // Bare "fs" (as advertised by older hosts / status.sh) expands to the full
+  // files.* set so the callService gate accepts files.read/write/list.
+  fs: ['files.read', 'files.write', 'files.delete', 'files.mkdir', 'files.list'],
   serve: ['serve.start', 'serve.list', 'serve.stop', 'serve.stopAll'],
   peers: [
     'peers.list',
@@ -340,15 +431,33 @@ export interface DiscoverResult {
 export async function discoverService(baseUrl: string): Promise<DiscoverResult> {
   try {
     const base = String(baseUrl || '').replace(/\/+$/, '');
+    diag('info', 'discover', `discoverService baseUrl=${base}`);
     if (!base) {
       return { ok: false, error: 'baseUrl is required' };
     }
+    if (/^wss?:\/\//i.test(base)) {
+      return {
+        ok: false,
+        error:
+          `discoverService needs an HTTP baseUrl, got "${base}". ` +
+          `A ws:// or wss:// endpoint cannot be probed over HTTP — pass ` +
+          `the host's http:// baseUrl (e.g. http://<ip>:<port>).`,
+      };
+    }
+    // NOTE: the provisioner's register.sh / status.sh now emit endpoint.baseUrl
+    // (http://<ip>:<port>) alongside endpoint.wss so discovery has something
+    // to GET. If a service record still carries only a ws:// baseUrl, the
+    // provisioner record is stale — re-provision or re-run status reconcile.
     const url = base + '/.well-known/workbench-host';
+    diag('info', 'discover', `FETCH GET ${url}`);
     let res: Response;
     try {
       res = await fetch(url, { method: 'GET' });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
+      diag('error', 'discover', `FETCH FAILED ${url}: ${msg}`, {
+        name: e instanceof Error ? e.name : undefined,
+      });
       const looksLikeCors = /failed to fetch|networkerror|load failed/i.test(msg);
       return {
         ok: false,
@@ -360,6 +469,10 @@ export async function discoverService(baseUrl: string): Promise<DiscoverResult> 
       };
     }
     const text = await res.text();
+    diag('info', 'discover', `RESPONSE ${url} -> ${res.status} (${text.length} bytes)`, {
+      status: res.status,
+      body: text.slice(0, 500),
+    });
     let parsed: unknown = text;
     try {
       parsed = text ? JSON.parse(text) : null;
@@ -377,6 +490,12 @@ export async function discoverService(baseUrl: string): Promise<DiscoverResult> 
       ? doc.capabilities.filter((c): c is string => typeof c === 'string')
       : [];
     const capabilities = normalizeCapabilities(rawCapabilities);
+    diag('info', 'discover', `discovered ${url}`, {
+      id: doc.id,
+      name: doc.name,
+      rawCapabilities,
+      capabilities,
+    });
     return {
       ok: true,
       data: {
@@ -391,37 +510,56 @@ export async function discoverService(baseUrl: string): Promise<DiscoverResult> 
       },
     };
   } catch (e) {
+    diag('error', 'discover', `discoverService threw: ${e instanceof Error ? e.message : String(e)}`);
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
 }
 
 async function resolveToken(service: Service): Promise<string | null> {
+  diag('debug', 'token', `resolveToken service=${service.id} tokenRef=${service.tokenRef}`);
   try {
     const store = (globalThis as any).__tokenStore;
     if (store) {
       if (typeof store.get === 'function') {
         const t = store.get(service.tokenRef);
-        if (typeof t === 'string' && t.length > 0) return t;
+        if (typeof t === 'string' && t.length > 0) {
+          diag('debug', 'token', `found in __tokenStore.get(${service.tokenRef})`);
+          return t;
+        }
       }
       if (typeof store.getToken === 'function') {
         const t = store.getToken(service.tokenRef);
-        if (typeof t === 'string' && t.length > 0) return t;
+        if (typeof t === 'string' && t.length > 0) {
+          diag('debug', 'token', `found in __tokenStore.getToken(${service.tokenRef})`);
+          return t;
+        }
       }
       if (store.tokens && typeof store.tokens === 'object') {
         const t = store.tokens[service.tokenRef];
-        if (typeof t === 'string' && t.length > 0) return t;
+        if (typeof t === 'string' && t.length > 0) {
+          diag('debug', 'token', `found in __tokenStore.tokens[${service.tokenRef}]`);
+          return t;
+        }
       }
     }
-  } catch {
-    /* ignore */
+  } catch (e) {
+    diag('warn', 'token', `__tokenStore lookup threw: ${e instanceof Error ? e.message : String(e)}`);
   }
   try {
     const { getSettings } = await import('../shared/settings');
     const settings = await getSettings();
     const t = settings.serviceTokens?.[service.id];
-    if (typeof t === 'string' && t.length > 0) return t;
-  } catch {
-    /* ignore */
+    if (typeof t === 'string' && t.length > 0) {
+      diag('debug', 'token', `found in settings.serviceTokens[${service.id}]`);
+      return t;
+    }
+    diag(
+      'warn',
+      'token',
+      `NO TOKEN for service=${service.id} (settings.serviceTokens keys: ${Object.keys(settings.serviceTokens ?? {}).join(',') || 'none'})`,
+    );
+  } catch (e) {
+    diag('warn', 'token', `settings lookup threw: ${e instanceof Error ? e.message : String(e)}`);
   }
   return null;
 }
@@ -444,10 +582,15 @@ async function callServiceWss(
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   const body = op.method !== 'GET' && op.method !== 'DELETE' ? args ?? {} : undefined;
   const traceStarted = Date.now();
+  diag('info', 'wss', `openWss ${base} for ${operation}`, { hadToken: !!token });
   try {
     const { openWss } = await import('./wss');
     const client = await openWss(base, token ?? '');
+    diag('info', 'wss', `openWss connected ${base}`);
     const res = await client.call(op.method, urlPath, headers, body);
+    diag('info', 'wss', `wss call ${op.method} ${urlPath} -> ${res.status}`, {
+      body: res.body?.slice?.(0, 500),
+    });
     let parsed: unknown = res.body;
     try {
       parsed = res.body ? JSON.parse(res.body) : null;
@@ -481,6 +624,9 @@ async function callServiceWss(
     await serviceRegistry.update(id, { status: 'reachable', lastSeenAt: Date.now() });
     return { ok: true, data: parsed };
   } catch (e) {
+    diag('error', 'wss', `wss call failed ${op.method} ${urlPath}: ${e instanceof Error ? e.message : String(e)}`, {
+      stack: e instanceof Error ? e.stack : undefined,
+    });
     pushTrace({
       ts: Date.now(),
       serviceId: id,
@@ -512,8 +658,28 @@ export async function callService(
     }
     const service = await serviceRegistry.get(id);
     if (!service) {
+      diag('error', 'call', `service not found: ${id}`);
       return { ok: false, error: 'service not found: ' + id };
     }
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:call] callService', id, operation, {
+      kind: service.kind,
+      baseUrl: service.baseUrl,
+      capabilities: service.capabilities,
+      tokenRef: service.tokenRef,
+      args,
+    });
+    diag('info', 'call', `callService(${id}, ${operation})`, {
+      service: {
+        id: service.id,
+        kind: service.kind,
+        baseUrl: service.baseUrl,
+        capabilities: service.capabilities,
+        tokenRef: service.tokenRef,
+        status: service.status,
+      },
+      args,
+    });
     const isProvisioner = service.kind === 'provisioner';
     const op = isProvisioner
       ? PROVISIONER_OPERATION_MAP[operation]
@@ -542,20 +708,29 @@ export async function callService(
         error: `unknown operation: ${operation} (known: ${listOperations().join(', ')})`,
       };
     }
-    if (service.kind === 'provisioner' || service.kind === 'provisioned-host') {
-      // Self-describing via operation map. Provisioner caps are short verbs
-      // ('provision','exec','fs'), provisioned-host caps are short verbs from
-      // hostInfo ('exec','fs'). Operation ids are dotted/different — exact
-      // string match doesn't work. Skip.
+    if (service.kind === 'provisioner') {
+      // Provisioner caps are short verbs ('provision','exec','fs') and the
+      // operation ids are different — exact string match doesn't work. Skip.
     } else if (!service.capabilities.includes(operation)) {
+      // provisioned-host services are gated here: their capabilities are
+      // normalized to dotted operation names at registration time (see
+      // provisionHost in src/ai/tools.ts), so an exact match is correct.
+      diag('error', 'call', `capability gate rejected ${operation} on ${id}`, {
+        declared: service.capabilities,
+        requested: operation,
+      });
       return {
         ok: false,
-        error: `service '${id}' does not declare capability '${operation}'`,
+        error:
+          `service '${id}' does not declare capability '${operation}' — ` +
+          'click Discover on the service in the Services drawer to refresh ' +
+          'its capabilities from the host, then retry.',
       };
     }
     if (requiresWorkspace(operation)) {
       const ws = args.id ?? args.workspaceId ?? args.workspace;
       if (ws === undefined || ws === null || String(ws).length === 0) {
+        diag('error', 'call', `workspace id missing for ${operation} on ${id}`, { args });
         return {
           ok: false,
           error:
@@ -590,16 +765,42 @@ export async function callService(
       );
     }
     const token = await resolveToken(service);
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:call] token resolved', id, 'hadToken=' + !!token);
     if (service.tokenRef && !token) {
+      diag('error', 'call', `service '${id}' requires a token but none is stored`, {
+        serviceId: id,
+        tokenRef: service.tokenRef,
+        operation,
+      });
       return {
         ok: false,
         error: `service '${id}' requires a token (tokenRef '${service.tokenRef}') but none is stored`,
       };
     }
     const base = service.baseUrl.replace(/\/+$/, '');
+    diag('info', 'call', `callService ${id} ${operation} -> ${base}`, {
+      method: op.method,
+      args,
+      hadToken: !!token,
+      kind: service.kind,
+      capabilities: service.capabilities,
+    });
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:call] dispatch', {
+      id,
+      operation,
+      method: op.method,
+      base,
+      hadToken: !!token,
+    });
     if (/^wss?:\/\//i.test(base)) {
       return callServiceWss(id, service, operation, op, args, token);
     }
+    // NOTE: a provisioned-host service may carry an HTTP baseUrl (preferred)
+    // or a ws:// baseUrl (fallback). The HTTP path is used when baseUrl is
+    // http(s)://; the WS path when it is ws(s)://. Discovery always needs an
+    // HTTP baseUrl — see discoverService().
     let urlPath: string;
     try {
       urlPath = op.path(args);
@@ -616,10 +817,18 @@ export async function callService(
     }
 
     const traceStarted = Date.now();
+    diag('info', 'fetch', `FETCH ${op.method} ${url}`, {
+      headers: { ...headers, authorization: token ? 'Bearer <redacted>' : undefined },
+      body: init.body,
+    });
     let res: Response;
     try {
       res = await fetch(url, init);
     } catch (fetchErr) {
+      diag('error', 'fetch', `FETCH FAILED ${op.method} ${url}: ${fetchErr instanceof Error ? fetchErr.message : String(fetchErr)}`, {
+        name: fetchErr instanceof Error ? fetchErr.name : undefined,
+        stack: fetchErr instanceof Error ? fetchErr.stack : undefined,
+      });
       pushTrace({
         ts: Date.now(),
         serviceId: id,
@@ -633,6 +842,11 @@ export async function callService(
       });
       throw fetchErr;
     }
+    diag('info', 'fetch', `FETCH RESPONSE ${op.method} ${url} -> ${res.status}`, {
+      status: res.status,
+      statusText: res.statusText,
+      contentType: res.headers.get('content-type'),
+    });
     const text = await res.text();
     let parsed: unknown = text;
     try {
@@ -640,6 +854,14 @@ export async function callService(
     } catch {
       /* keep text */
     }
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:call] response', {
+      id,
+      operation,
+      status: res.status,
+      bodyLen: text.length,
+      body: text.slice(0, 500),
+    });
     pushTrace({
       ts: Date.now(),
       serviceId: id,
@@ -659,6 +881,13 @@ export async function callService(
             (parsed as Record<string, unknown>).error
           : undefined;
       const body = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
+      diag('error', 'call', `HTTP ${res.status} for ${operation} on ${id}`, {
+        url,
+        status: res.status,
+        detail,
+        body,
+        hadToken: !!token,
+      });
       let hint = '';
       if (res.status === 504 && operation === 'serve.start') {
         const diag =
@@ -687,6 +916,13 @@ export async function callService(
         hint =
           ' — check the workspace id exists (`aiwb-host workspace list`) ' +
           'and that the service declares this capability.';
+        if (typeof detail === 'string' && /workspace not found/i.test(detail)) {
+          hint =
+            ' — the workspace does not exist on the host. Create it on the ' +
+            'host (e.g. `aiwb-host workspace create <id>`) — a provisioned ' +
+            'host does not declare workspaces.create, so it cannot be ' +
+            'created via callService.';
+        }
       }
       return {
         ok: false,
@@ -697,6 +933,9 @@ export async function callService(
     await serviceRegistry.update(id, { status: 'reachable', lastSeenAt: Date.now() });
     return { ok: true, data: parsed };
   } catch (e) {
+    diag('error', 'call', `callService(${id}, ${operation}) threw: ${e instanceof Error ? e.message : String(e)}`, {
+      stack: e instanceof Error ? e.stack : undefined,
+    });
     try {
       await serviceRegistry.update(id, { status: 'unreachable' });
     } catch {

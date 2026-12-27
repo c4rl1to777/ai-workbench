@@ -2,6 +2,8 @@ import { getDb } from '../shared/idb';
 import type { Service } from './types';
 
 export async function register(service: Service): Promise<void> {
+  // eslint-disable-next-line no-console
+  console.debug('[aiwb:registry] register', service.id, service.kind, service.baseUrl, service.capabilities);
   const db = await getDb();
   await db.put('services', service);
 }
@@ -39,6 +41,8 @@ export async function remove(id: string): Promise<void> {
 }
 
 export async function setToken(id: string, token: string): Promise<void> {
+  // eslint-disable-next-line no-console
+  console.debug('[aiwb:registry] setToken', id, 'len=' + token.length);
   const service = await get(id);
   if (!service) {
     throw new Error(`service not found: ${id}`);
@@ -58,6 +62,8 @@ export async function setToken(id: string, token: string): Promise<void> {
   const current = await getSettings();
   const serviceTokens = { ...(current.serviceTokens ?? {}), [id]: token };
   await setSettings({ serviceTokens });
+  // eslint-disable-next-line no-console
+  console.debug('[aiwb:registry] setToken stored in settings.serviceTokens[' + id + ']');
   if (service.tokenRef !== ref) {
     await update(id, { tokenRef: ref });
   }

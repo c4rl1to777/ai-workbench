@@ -323,6 +323,15 @@ HOST_ID=$(printf '%s' "$IDENTITY" | node -e '
 ')
 [ -n "$HOST_ID" ] || die "could not extract hostId from identity"
 
+# ── 11b. Default workspace ────────────────────────────────────
+# Create a "default" workspace so workspace-scoped operations (exec.run,
+# files.*, serve.*) don't 404 with "Workspace not found" on a fresh host.
+# Idempotent: creating an existing workspace is a no-op.
+log "Ensuring default workspace exists"
+AIWB_HOST_DIR="$AIWB_HOST_DIR" \
+  node "$AIWB_HOST_REPO_DIR/bin/aiwb-host.js" \
+  workspace create default >&2 2>/dev/null || log "workspace create default failed (non-fatal)"
+
 # ── 12. IP address ────────────────────────────────────────────
 IP=""
 if command -v hostname >/dev/null 2>&1; then

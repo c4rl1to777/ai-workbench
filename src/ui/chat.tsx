@@ -34,6 +34,101 @@ function isRiskyPermission(perm: string): boolean {
 
 const URL_RE = /\bhttps?:\/\/[^\s<>"'`)\]]+/g;
 
+// The model sometimes narrates a tool call in its text instead of emitting a
+// real tool_call (e.g. "[tool callService({\"id\":\"prov-...\",\"operation\":
+// \"serve.start\",...}) -> awaiting_approval]"). When that happens no approval
+// card renders and the user sees nothing. This parser recovers the call so the
+// UI can execute it and render the card.
+//
+// Matches: [tool <name>(<json-ish args>) -> ...]  or  [tool call <name>(...)]
+const TOOL_TEXT_RE =
+  /\[tool\s+(?:call\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*?)\)\s*(?:->[^\]]*)?\]/g;
+
+function extractToolCallsFromText(
+  text: string,
+): Array<{ name: string; args: Record<string, unknown> }> {
+  const out: Array<{ name: string; args: Record<string, unknown> }> = [];
+  if (!text) return out;
+  TOOL_TEXT_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = TOOL_TEXT_RE.exec(text)) !== null) {
+    const name = m[1];
+    const rawArgs = m[2].trim();
+    if (!rawArgs) {
+      out.push({ name, args: {} });
+      continue;
+    }
+    // Try to parse the args as JSON. The model often emits truncated JSON
+    // (e.g. `{"id":"prov-...","operation":"serve.start","args":{"workspaceId":
+    // "ws1","command":"sh","args":["-c","exec p)`) — a hard parse fails. Fall
+    // back to a best-effort brace-balancing repair, then to a key/value scan.
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      const v = JSON.parse(rawArgs);
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        parsed = v as Record<string, unknown>;
+      }
+    } catch {
+      parsed = null;
+    }
+    if (!parsed) {
+      parsed = repairTruncatedJson(rawArgs);
+    }
+    if (parsed) {
+      out.push({ name, args: parsed });
+    }
+  }
+  return out;
+}
+
+// Best-effort repair of truncated JSON: close any open strings/brackets/braces
+// so JSON.parse can succeed. Returns null if the result still won't parse.
+function repairTruncatedJson(raw: string): Record<string, unknown> | null {
+  let s = raw.trim();
+  // Drop a trailing incomplete key/value fragment after the last comma.
+  // Walk the string tracking string state and bracket depth.
+  let inStr = false;
+  let esc = false;
+  const stack: string[] = [];
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (inStr) {
+      if (esc) {
+        esc = false;
+      } else if (ch === '\\') {
+        esc = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+    } else if (ch === '{' || ch === '[') {
+      stack.push(ch === '{' ? '}' : ']');
+    } else if (ch === '}' || ch === ']') {
+      stack.pop();
+    }
+  }
+  // If we ended inside a string, close it.
+  if (inStr) s += '"';
+  // Trim a dangling comma or colon before closing.
+  s = s.replace(/[,:]\s*$/, '');
+  // Close any open brackets/braces.
+  while (stack.length > 0) {
+    s += stack.pop();
+  }
+  try {
+    const v = JSON.parse(s);
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      return v as Record<string, unknown>;
+    }
+  } catch {
+    /* fall through */
+  }
+  return null;
+}
+
 function linkify(text: string): Array<string | { href: string; label: string }> {
   const out: Array<string | { href: string; label: string }> = [];
   let last = 0;
@@ -216,6 +311,10 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
   const [trace, setTrace] = useState<
     ReturnType<typeof getServiceCallTrace>
   >([]);
+  const [diagEntries, setDiagEntries] = useState<
+    Array<{ ts: number; level: string; tag: string; message: string; data?: unknown }>
+  >([]);
+  const [traceOpen, setTraceOpen] = useState<boolean>(false);
 
   const refresh = async () => {
     try {
@@ -248,7 +347,19 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
       }
       setHasToken(next);
       setTrace(getServiceCallTrace());
+      try {
+        const g = globalThis as any;
+        setDiagEntries(Array.isArray(g.__aiwbLog) ? g.__aiwbLog.slice(-200) : []);
+      } catch {
+        setDiagEntries([]);
+      }
       setError(null);
+      // eslint-disable-next-line no-console
+      console.debug('[aiwb:ui] refresh', {
+        services: list.length,
+        trace: getServiceCallTrace().length,
+        diag: (globalThis as any).__aiwbLog?.length ?? 0,
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -263,8 +374,12 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
     setBusy(id);
     setError(null);
     setCorsHint(null);
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:ui] checkService', id);
     try {
       const res = await runTool('checkService', { id });
+      // eslint-disable-next-line no-console
+      console.debug('[aiwb:ui] checkService result', id, res);
       const data = (res as { data?: { reachable?: boolean; error?: string } })
         ?.data;
       if (data && data.reachable === false) {
@@ -289,13 +404,19 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
     setBusy(id);
     setError(null);
     setCorsHint(null);
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:ui] discoverService', id);
     try {
       const service = await serviceRegistry.get(id);
       if (!service) {
         setError('service not found: ' + id);
         return;
       }
+      // eslint-disable-next-line no-console
+      console.debug('[aiwb:ui] discoverService baseUrl', service.baseUrl);
       const res = await discoverService(service.baseUrl);
+      // eslint-disable-next-line no-console
+      console.debug('[aiwb:ui] discoverService result', id, res);
       if (!res.ok) {
         if (res.corsError) {
           setCorsHint(
@@ -308,6 +429,10 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
         }
         return;
       }
+      // NOTE: discovery requires an HTTP baseUrl. A provisioned-host record
+      // whose baseUrl is ws:// cannot be probed — the provisioner's
+      // register.sh / status.sh now emit endpoint.baseUrl (http://<ip>:<port>)
+      // so this path works for freshly provisioned instances.
       const caps = res.data?.capabilities ?? [];
       const rawCaps = res.data?.rawCapabilities ?? caps;
       await serviceRegistry.update(id, {
@@ -344,8 +469,12 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
     if (!token) return;
     setBusy(id);
     setError(null);
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:ui] setToken', id, 'len=' + token.length);
     try {
       await serviceRegistry.setToken(id, token);
+      // eslint-disable-next-line no-console
+      console.debug('[aiwb:ui] setToken done', id);
       setTokens((t) => ({ ...t, [id]: '' }));
       await refresh();
     } catch (e) {
@@ -367,8 +496,43 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
       </header>
       {error && <div class="services-error">{error}</div>}
       {corsHint && <div class="services-cors-hint">{corsHint}</div>}
+      {diagEntries.length > 0 && (
+        <details
+          class="services-trace"
+          open={traceOpen}
+          onToggle={(e) => setTraceOpen((e.target as HTMLDetailsElement).open)}
+        >
+          <summary>Diagnostic log ({diagEntries.length})</summary>
+          <ul class="services-trace-list">
+            {diagEntries
+              .slice(-80)
+              .reverse()
+              .map((d, i) => (
+                <li key={i} class="services-trace-item">
+                  <div class="services-trace-line">
+                    <span class="services-trace-op">{d.tag}</span>{' '}
+                    <span class="services-trace-status">{d.level}</span>{' '}
+                    <span class="services-trace-ms">
+                      {new Date(d.ts).toLocaleTimeString()}
+                    </span>
+                  </div>
+                  <div class="services-trace-url">{d.message}</div>
+                  {d.data !== undefined && (
+                    <pre class="services-trace-error">
+                      {JSON.stringify(d.data, null, 2).slice(0, 600)}
+                    </pre>
+                  )}
+                </li>
+              ))}
+          </ul>
+        </details>
+      )}
       {trace.length > 0 && (
-        <details class="services-trace">
+        <details
+          class="services-trace"
+          open={traceOpen}
+          onToggle={(e) => setTraceOpen((e.target as HTMLDetailsElement).open)}
+        >
           <summary>Recent service calls ({trace.length})</summary>
           <ul class="services-trace-list">
             {trace
@@ -393,6 +557,13 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
         </details>
       )}
       <div class="services-hint">
+        <button
+          type="button"
+          class="services-refresh"
+          onClick={() => void refresh()}
+        >
+          Refresh
+        </button>{' '}
         exec.run / serve.start take <code>command</code> as the executable
         only plus a separate <code>args</code> array (shell:false). Use{' '}
         <code>{'{ command: "sh", args: ["-c", "..."] }'}</code> for shell
@@ -649,14 +820,24 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
     callIdx: number,
     allowForChat = false,
   ) => {
+    const key = `${msgIdx}:${callIdx}`;
+    if (approvingRef.current.has(key)) return;
     const msg = messages[msgIdx];
     const call = msg?.toolCalls?.[callIdx];
     const data = (call?.result as { data?: Record<string, unknown> } | undefined)
       ?.data;
     if (!data) return;
+    if (call?.confirmation && call.confirmation !== 'pending') return;
+    approvingRef.current.add(key);
     if (allowForChat) {
       setProvisionApprovedForChat(true);
     }
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:ui] provisionHost approved', data);
+    updateToolCallConfirmation(msgIdx, callIdx, {
+      confirmation: 'installed',
+      installedId: 'provisioning…',
+    });
     try {
       const res = await runTool('provisionHost', {
         provisionerId: data.provisionerId,
@@ -667,28 +848,167 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
         autoDestroyAfterSec: data.autoDestroyAfterSec,
         approved: true,
       });
+      // eslint-disable-next-line no-console
+      console.debug('[aiwb:ui] provisionHost result', res);
       updateToolCallConfirmation(msgIdx, callIdx, {
         result: res,
-        confirmation: 'installed',
+        confirmation: res.ok ? 'installed' : 'rejected',
+        installedId: res.ok ? undefined : res.error ? `error: ${res.error}` : undefined,
       });
+      // Feed the result back whether it succeeded or failed. The history
+      // builder includes a compact tool-call summary, so the model sees
+      // "[tool provisionHost(...) -> executed|failed]" and does not re-emit
+      // the same call. Feeding back a failure is safe now that the summary
+      // exists — the model knows the call already ran and reports the error
+      // instead of re-rendering the approval card.
+      await feedApprovalResultToChat(
+        `Approved: provisionHost ${String(data.imageId ?? '')}/${String(
+          data.size ?? '',
+        )} as ${String(data.name ?? '')}. Result: ${JSON.stringify(res).slice(
+          0,
+          2000,
+        )}`,
+      );
     } catch (err) {
       const m = err instanceof Error ? err.message : String(err);
+      // eslint-disable-next-line no-console
+      console.error('[aiwb:ui] provisionHost threw', err);
       updateToolCallConfirmation(msgIdx, callIdx, {
         result: { ok: false, error: m },
         confirmation: 'rejected',
+        installedId: `error: ${m}`,
       });
+      await feedApprovalResultToChat(
+        `Approved: provisionHost ${String(data.imageId ?? '')}/${String(
+          data.size ?? '',
+        )} THREW. Error: ${m}`,
+      );
+    } finally {
+      approvingRef.current.delete(key);
     }
   };
 
-  const handleRunApprove = async (msgIdx: number, callIdx: number) => {
+  // Re-entry guard for approval clicks. `messages` is a stale snapshot inside
+  // the click handler (setMessages is async), so the `confirmation !== 'pending'`
+  // check below is not enough on its own — a double-click fires two handlers
+  // that both read the same stale snapshot. This Set is keyed by
+  // `${msgIdx}:${callIdx}` and is checked/set synchronously before any await.
+  const approvingRef = useRef<Set<string>>(new Set());
+
+  const handleServiceApprove = async (msgIdx: number, callIdx: number) => {
+    const key = `${msgIdx}:${callIdx}`;
+    if (approvingRef.current.has(key)) {
+      // eslint-disable-next-line no-console
+      console.debug('[aiwb:ui] callService approve ignored (already in flight)', key);
+      return;
+    }
     const msg = messages[msgIdx];
     const call = msg?.toolCalls?.[callIdx];
     const data = (call?.result as { data?: Record<string, unknown> } | undefined)
       ?.data;
     if (!data) return;
+    if (call?.confirmation && call.confirmation !== 'pending') {
+      // eslint-disable-next-line no-console
+      console.debug('[aiwb:ui] callService approve ignored (not pending)', key, call.confirmation);
+      return;
+    }
+    approvingRef.current.add(key);
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:ui] callService approved', data);
+    // Mark the card as "running" immediately so a double-click can't fire
+    // two approved calls, and so the user sees the click registered.
+    updateToolCallConfirmation(msgIdx, callIdx, {
+      confirmation: 'installed',
+      installedId: 'running…',
+    });
+    try {
+      const res = await runTool('callService', {
+        id: data.id,
+        operation: data.operation,
+        args: data.args,
+        approved: true,
+      });
+      // eslint-disable-next-line no-console
+      console.debug('[aiwb:ui] callService result', res);
+      // If the approved call itself failed (e.g. capability gate rejected
+      // workspaces.create because the service record's capability list is
+      // stale), surface the failure in the card instead of marking it
+      // "executed ✓" — the old code set confirmation:'installed' even when
+      // res.ok was false, so the UI showed a green checkmark for a rejected
+      // call and the user thought it had run.
+      if (res.ok) {
+        updateToolCallConfirmation(msgIdx, callIdx, {
+          result: res,
+          confirmation: 'installed',
+          installedId: undefined,
+        });
+        // Feed the result back so the model can continue. The history
+        // builder now includes a compact tool-call summary, so the model
+        // sees "[tool callService(...) -> executed]" and does NOT re-emit
+        // the same call. Without that summary the model saw only its own
+        // text ("Now there's a real approval card...") and either re-emitted
+        // the call (duplicate card) or just *said* a card existed without
+        // emitting one (user sees nothing).
+        await feedApprovalResultToChat(
+          `Approved: callService ${String(data.operation ?? '')} on ${String(
+            data.id ?? '',
+          )}. Result: ${JSON.stringify(res).slice(0, 2000)}`,
+        );
+      } else {
+        updateToolCallConfirmation(msgIdx, callIdx, {
+          result: res,
+          confirmation: 'rejected',
+          installedId: res.error ? `error: ${res.error}` : undefined,
+        });
+        // Feed the failure back too. Previously only res.ok was fed back, so
+        // when the approved call failed (e.g. HTTP 400 bind_not_loopback from
+        // serve.start) the model never learned the outcome and kept saying
+        // "waiting for your approval" / "nothing has started yet" while the
+        // user had already clicked Approve. The user saw the card flip to
+        // "failed: error: HTTP 400 ..." but the AI's next turn was blind to
+        // it. Feed the failure so the model can report it and continue.
+        await feedApprovalResultToChat(
+          `Approved: callService ${String(data.operation ?? '')} on ${String(
+            data.id ?? '',
+          )} FAILED. Result: ${JSON.stringify(res).slice(0, 2000)}`,
+        );
+      }
+    } catch (err) {
+      const m = err instanceof Error ? err.message : String(err);
+      // eslint-disable-next-line no-console
+      console.error('[aiwb:ui] callService threw', err);
+      updateToolCallConfirmation(msgIdx, callIdx, {
+        result: { ok: false, error: m },
+        confirmation: 'rejected',
+        installedId: `error: ${m}`,
+      });
+      await feedApprovalResultToChat(
+        `Approved: callService ${String(data.operation ?? '')} on ${String(
+          data.id ?? '',
+        )} THREW. Error: ${m}`,
+      );
+    } finally {
+      approvingRef.current.delete(key);
+    }
+  };
+
+  const handleRunApprove = async (msgIdx: number, callIdx: number) => {
+    const key = `${msgIdx}:${callIdx}`;
+    if (approvingRef.current.has(key)) return;
+    const msg = messages[msgIdx];
+    const call = msg?.toolCalls?.[callIdx];
+    const data = (call?.result as { data?: Record<string, unknown> } | undefined)
+      ?.data;
+    if (!data) return;
+    if (call?.confirmation && call.confirmation !== 'pending') return;
+    approvingRef.current.add(key);
     const sandboxId = data.sandboxId as string;
     const params = (data.params as Record<string, unknown>) ?? {};
     const prompt = (data.prompt as string) ?? '';
+    updateToolCallConfirmation(msgIdx, callIdx, {
+      confirmation: 'installed',
+      installedId: 'running…',
+    });
     try {
       const res = await runTool('enqueueTask', {
         sandboxId,
@@ -698,14 +1018,27 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
       });
       updateToolCallConfirmation(msgIdx, callIdx, {
         result: res,
-        confirmation: 'installed',
+        confirmation: res.ok ? 'installed' : 'rejected',
+        installedId: res.ok ? undefined : res.error ? `error: ${res.error}` : undefined,
       });
+      await feedApprovalResultToChat(
+        `Approved: enqueueTask ${sandboxId}. Result: ${JSON.stringify(res).slice(
+          0,
+          2000,
+        )}`,
+      );
     } catch (err) {
       const m = err instanceof Error ? err.message : String(err);
       updateToolCallConfirmation(msgIdx, callIdx, {
         result: { ok: false, error: m },
         confirmation: 'rejected',
+        installedId: `error: ${m}`,
       });
+      await feedApprovalResultToChat(
+        `Approved: enqueueTask ${sandboxId} THREW. Error: ${m}`,
+      );
+    } finally {
+      approvingRef.current.delete(key);
     }
   };
 
@@ -747,12 +1080,46 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
     scrollToBottom();
   };
 
+  // Deep-equal on JSON-serializable args. Used to match a re-emitted tool
+  // call (same name + same args) to an existing entry so we update it in
+  // place instead of appending a duplicate pending card.
+  const argsEqual = (a: unknown, b: unknown): boolean => {
+    try {
+      return JSON.stringify(a ?? {}) === JSON.stringify(b ?? {});
+    } catch {
+      return false;
+    }
+  };
+
   const appendToolCallToLastAssistant = (call: ChatToolCall) => {
     setMessages((prev) => {
       const next = prev.slice();
       for (let i = next.length - 1; i >= 0; i -= 1) {
         if (next[i].role === 'assistant') {
           const existing = next[i].toolCalls ?? [];
+          // Dedupe: if the last assistant message already has a toolCall with
+          // the same name and deep-equal args, update it in place rather than
+          // appending a new pending entry. Without this, a model that re-emits
+          // an identical callService after an approval re-renders the approval
+          // card (the "repeated approval cards" loop).
+          const dupIdx = existing.findIndex(
+            (c) => c.name === call.name && argsEqual(c.args, call.args),
+          );
+          if (dupIdx >= 0) {
+            const calls = existing.slice();
+            const prevCall = calls[dupIdx];
+            // Never downgrade an already-resolved card back to pending.
+            const keepResolved =
+              prevCall.confirmation === 'installed' ||
+              prevCall.confirmation === 'rejected';
+            calls[dupIdx] = {
+              ...prevCall,
+              args: call.args,
+              result: keepResolved ? prevCall.result : call.result,
+            };
+            next[i] = { ...next[i], toolCalls: calls };
+            break;
+          }
           next[i] = { ...next[i], toolCalls: [...existing, call] };
           console.log(
             'toolCall appended:',
@@ -767,16 +1134,35 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
     });
   };
 
-  const updateLastToolCall = (name: string, result: unknown) => {
+  const updateLastToolCall = (
+    name: string,
+    result: unknown,
+    args?: Record<string, unknown>,
+  ) => {
     setMessages((prev) => {
       const next = prev.slice();
       for (let i = next.length - 1; i >= 0; i -= 1) {
         if (next[i].role === 'assistant' && next[i].toolCalls) {
           const calls = next[i].toolCalls!.slice();
+          // Match by name + args when args are supplied so a re-emitted
+          // identical call updates the existing entry instead of appending a
+          // new pending one. Fall back to name-only when args are absent.
+          let matched = false;
           for (let j = calls.length - 1; j >= 0; j -= 1) {
-            if (calls[j].name === name && calls[j].result === 'pending') {
+            if (calls[j].name !== name) continue;
+            if (args !== undefined && !argsEqual(calls[j].args, args)) continue;
+            if (calls[j].result === 'pending') {
               calls[j] = { ...calls[j], result };
+              matched = true;
               break;
+            }
+          }
+          if (!matched && args !== undefined) {
+            for (let j = calls.length - 1; j >= 0; j -= 1) {
+              if (calls[j].name === name && calls[j].result === 'pending') {
+                calls[j] = { ...calls[j], result };
+                break;
+              }
             }
           }
           next[i] = { ...next[i], toolCalls: calls };
@@ -787,13 +1173,92 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
     });
   };
 
+  // Feed an approval result back into the conversation as a synthetic user
+  // turn so the model sees what actually happened after the user clicked
+  // Approve. Without this the AI never learns the call ran and keeps saying
+  // "waiting for your approval" — the user had to type "approved" by hand.
+  //
+  // IMPORTANT: `currentChat` is a stale closure snapshot inside the click
+  // handler (setMessages/setCurrentChat are async). Reading `currentChat`
+  // here after an await can see the pre-approval record, so the synthetic
+  // turn is appended to a stale message list and then overwritten by the
+  // next persistChat — the model never sees the "Approved: ..." turn and
+  // keeps saying "waiting for your approval". Use a functional update to
+  // read the LATEST chat record instead of the closure snapshot.
+  const feedApprovalResultToChat = async (text: string) => {
+    if (isStreaming) {
+      // A turn is already in flight; queue the note as a plain user message
+      // so it lands in history for the next turn. Use the functional form
+      // so we append to the latest messages, not a stale snapshot.
+      let queued: ChatRecord | null = null;
+      setCurrentChat((prev) => {
+        if (!prev) return prev;
+        const note: ChatMessage = { role: 'user', content: text, ts: Date.now() };
+        queued = { ...prev, messages: [...prev.messages, note] };
+        return queued;
+      });
+      if (queued) await persistChat(queued);
+      return;
+    }
+    await sendWithText(text);
+  };
+
   const send = async () => {
     const text = inputText.trim();
     if (!text || isStreaming || !currentChat) return;
+    await sendWithText(text);
+  };
 
-    const history = messages
+  const sendWithText = async (text: string) => {
+    if (!text || isStreaming || !currentChat) return;
+
+    // Read the LATEST chat record, not the closure snapshot. `currentChat`
+    // is stale inside an approval click handler (setCurrentChat is async),
+    // so building `history` and `baseChat` from it drops the just-appended
+    // "Approved: ..." turn and the model never sees the approval result.
+    // Use a functional update to capture the freshest record synchronously.
+    let latestChat: ChatRecord | null = null;
+    setCurrentChat((prev) => {
+      latestChat = prev;
+      return prev;
+    });
+    const chatForTurn = latestChat ?? currentChat;
+    const turnMessages = chatForTurn.messages;
+
+    // Include a compact summary of prior tool calls in the history so the
+    // model knows what it already did. Without this, after an approval the
+    // model sees only its own text ("Now there's a real approval card...")
+    // and re-emits the same callService — or worse, just *says* a card
+    // exists without emitting a tool call, so no card renders and the user
+    // sees nothing. The summary is appended to the assistant content so the
+    // model can see "I already called callService(serve.start) and it
+    // returned requiresConfirmation" and not repeat itself.
+    const history = turnMessages
       .filter((m) => m.role === 'user' || m.role === 'assistant')
-      .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+      .map((m) => {
+        let content = m.content;
+        if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
+          const summaries = m.toolCalls.map((tc) => {
+            const r = tc.result as
+              | { ok?: boolean; data?: Record<string, unknown>; error?: string }
+              | undefined;
+            const d = r?.data;
+            const state =
+              tc.confirmation === 'installed'
+                ? 'executed'
+                : tc.confirmation === 'rejected'
+                  ? 'rejected'
+                  : d?.requiresConfirmation === true
+                    ? 'awaiting_approval'
+                    : r?.ok === false
+                      ? `failed: ${r.error ?? 'unknown'}`
+                      : 'done';
+            return `[tool ${tc.name}(${JSON.stringify(tc.args).slice(0, 120)}) -> ${state}]`;
+          });
+          content = `${content}\n${summaries.join('\n')}`.trim();
+        }
+        return { role: m.role as 'user' | 'assistant', content };
+      });
 
     const now = Date.now();
     const userMsg: ChatMessage = { role: 'user', content: text, ts: now };
@@ -804,16 +1269,16 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
     };
 
     const baseChat: ChatRecord = {
-      ...currentChat,
+      ...chatForTurn,
       title:
-        currentChat.title === 'New chat' || currentChat.title === ''
+        chatForTurn.title === 'New chat' || chatForTurn.title === ''
           ? text.slice(0, 40)
-          : currentChat.title,
-      messages: [...currentChat.messages, userMsg, assistantMsg],
+          : chatForTurn.title,
+      messages: [...turnMessages, userMsg, assistantMsg],
     };
 
     setCurrentChat(baseChat);
-    setInputText('');
+    if (inputText.trim() === text) setInputText('');
     setIsStreaming(true);
     scrollToBottom();
     await persistChat(baseChat);
@@ -827,6 +1292,62 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
         onToolResult: (name, res) => updateLastToolCall(name, res),
       });
 
+      // Guard against the model claiming an approval card exists when it
+      // never emitted a tool call. This is the "I don't see a serve.start
+      // call to approve" bug: the model's text says "Now there's a real
+      // approval card: serve.start..." but result.toolCalls is empty, so no
+      // card renders and the user sees nothing. Detect it and surface a
+      // visible error instead of a phantom card.
+      const claimsApproval =
+        /\b(approval card|awaiting (your )?approval|waiting for (your )?approval|approve (it|this|the call))\b/i.test(
+          result.content || '',
+        );
+      const hasPendingCall = result.toolCalls.some((c) => {
+        const d = (c.result as { data?: Record<string, unknown> } | undefined)
+          ?.data;
+        return d?.requiresConfirmation === true;
+      });
+      if (claimsApproval && !hasPendingCall) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          '[aiwb:ui] model claimed an approval card but emitted no pending tool call',
+          { content: result.content, toolCalls: result.toolCalls },
+        );
+        // The model narrated an approval card ("awaiting your approval",
+        // "Now there's a real approval card: serve.start...") but emitted no
+        // tool call, so no card renders and the user sees nothing. This is
+        // the "I don't see a serve.start call to approve" bug. Recover by
+        // parsing the tool call out of the text and executing it so the
+        // approval card actually appears.
+        const recovered = extractToolCallsFromText(result.content || '');
+        if (recovered.length > 0) {
+          // eslint-disable-next-line no-console
+          console.warn(
+            '[aiwb:ui] recovered tool call(s) from text',
+            recovered.map((c) => c.name),
+          );
+          for (const rc of recovered) {
+            appendToolCallToLastAssistant({
+              name: rc.name,
+              args: rc.args,
+              result: 'pending',
+            });
+            try {
+              const toolRes = await runTool(rc.name, rc.args);
+              updateLastToolCall(rc.name, toolRes, rc.args);
+              result.toolCalls.push({
+                name: rc.name,
+                args: rc.args,
+                result: toolRes,
+              });
+            } catch (e) {
+              const m = e instanceof Error ? e.message : String(e);
+              updateLastToolCall(rc.name, { ok: false, error: m }, rc.args);
+            }
+          }
+        }
+      }
+
       let finalChat: ChatRecord | null = null;
       setCurrentChat((prev) => {
         if (!prev) return prev;
@@ -839,14 +1360,16 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
               args: c.args,
               result: c.result,
             }));
-            // Preserve any confirmation state already set on matching calls
-            const merged = finalCalls.map((fc, k) => {
-              const existing = prevCalls[k];
-              if (
-                existing &&
-                existing.name === fc.name &&
-                existing.confirmation
-              ) {
+            // Preserve any confirmation state already set on matching calls.
+            // Match by name + deep-equal args (not just name) so a re-emitted
+            // identical callService keeps its 'installed'/'rejected' state
+            // instead of re-rendering as pending. Never downgrade an existing
+            // 'installed'/'rejected' back to pending.
+            const merged = finalCalls.map((fc) => {
+              const existing = prevCalls.find(
+                (pc) => pc.name === fc.name && argsEqual(pc.args, fc.args),
+              );
+              if (existing && existing.confirmation) {
                 return {
                   ...fc,
                   confirmation: existing.confirmation,
@@ -855,10 +1378,22 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
               }
               return fc;
             });
+            // Also keep any prior toolCalls that the model did NOT re-emit
+            // this turn. Without this, a turn that emits no tool calls (e.g.
+            // the model just replies with text after an approval) wipes the
+            // approval card's resolved state from the message — the card
+            // disappears and the user loses the record of what ran. Preserve
+            // prior calls that aren't in `merged` (matched by name+args).
+            const preserved = prevCalls.filter(
+              (pc) =>
+                !merged.some(
+                  (fc) => fc.name === pc.name && argsEqual(fc.args, pc.args),
+                ),
+            );
             next[i] = {
               ...next[i],
               content: result.content,
-              toolCalls: merged,
+              toolCalls: [...preserved, ...merged],
             };
             break;
           }
@@ -983,6 +1518,10 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
                     tc.name === 'provisionHost' &&
                     resultData?.requiresConfirmation === true &&
                     resultData?.action === 'provisionHost';
+                  const needsServiceConfirm =
+                    tc.name === 'callService' &&
+                    resultData?.requiresConfirmation === true &&
+                    resultData?.action === 'callService';
                   const confirmation = tc.confirmation ?? 'pending';
                   return (
                     <div key={j} class="chat-toolcall-wrapper">
@@ -1038,10 +1577,16 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
                       )}
                       {needsRunConfirm && confirmation === 'installed' && (
                         <div class="chat-toolcall-status">
-                          ran ✓{' '}
-                          {JSON.stringify(
-                            (tc.result as { data?: unknown } | undefined)?.data,
-                          ).slice(0, 300)}
+                          {tc.installedId === 'running…'
+                            ? 'running…'
+                            : (
+                              <>
+                                ran ✓{' '}
+                                {JSON.stringify(
+                                  (tc.result as { data?: unknown } | undefined)?.data,
+                                ).slice(0, 300)}
+                              </>
+                            )}
                         </div>
                       )}
                       {needsRunConfirm && confirmation === 'rejected' && (
@@ -1073,15 +1618,63 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
                         )}
                       {needsProvisionConfirm && confirmation === 'installed' && (
                         <div class="chat-toolcall-status">
-                          provisioned ✓{' '}
-                          {JSON.stringify(
-                            (tc.result as { data?: unknown } | undefined)?.data,
-                          ).slice(0, 300)}
+                          {tc.installedId === 'provisioning…'
+                            ? 'provisioning…'
+                            : (
+                              <>
+                                provisioned ✓{' '}
+                                {JSON.stringify(
+                                  (tc.result as { data?: unknown } | undefined)?.data,
+                                ).slice(0, 300)}
+                              </>
+                            )}
                         </div>
                       )}
                       {needsProvisionConfirm && confirmation === 'rejected' && (
                         <div class="chat-toolcall-status">
                           rejected by user
+                        </div>
+                      )}
+                      {needsServiceConfirm && confirmation === 'pending' && (
+                        <div class="chat-toolcall-status chat-toolcall-status-pending">
+                          awaiting approval —{' '}
+                          {String(resultData!.operation ?? '')} on{' '}
+                          {String(resultData!.id ?? '')} (not executed yet)
+                          <button
+                            type="button"
+                            class="btn-allow"
+                            onClick={() => void handleServiceApprove(idx, j)}
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            class="btn-reject"
+                            onClick={() => handleReject(idx, j)}
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                      {needsServiceConfirm && confirmation === 'installed' && (
+                        <div class="chat-toolcall-status">
+                          {tc.installedId === 'running…'
+                            ? 'running…'
+                            : (
+                              <>
+                                executed ✓{' '}
+                                {JSON.stringify(
+                                  (tc.result as { data?: unknown } | undefined)?.data,
+                                ).slice(0, 300)}
+                              </>
+                            )}
+                        </div>
+                      )}
+                      {needsServiceConfirm && confirmation === 'rejected' && (
+                        <div class="chat-toolcall-status">
+                          {tc.installedId
+                            ? `failed: ${tc.installedId}`
+                            : 'rejected by user'}
                         </div>
                       )}
                     </div>

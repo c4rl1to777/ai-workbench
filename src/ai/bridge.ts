@@ -111,6 +111,61 @@ Rules:
   peers.accept, peers.reject, peers.revoke) return
   { requiresConfirmation: true } on the first call. STOP and wait for the
   user's next message; do NOT retry the same call in the same turn.
+- A { requiresConfirmation: true } response means THE OPERATION HAS NOT
+  HAPPENED YET. It is a request for approval, not a result. Never describe
+  it as done, succeeded, passed, or completed. Say "waiting for your
+  approval" and stop. The response also carries executed:false and
+  status:'awaiting_approval' — if you see those, nothing was sent.
+- CRITICAL: the approval card is rendered by the UI from the toolCall entry
+  in your assistant message. If you write text like "Now there's a real
+  approval card: serve.start..." WITHOUT actually emitting a callService
+  tool call in the same turn, NO CARD RENDERS and the user sees nothing.
+  The card only exists if you emit the tool call. Never narrate a card you
+  did not emit. If you want the user to approve something, emit the
+  callService tool call (with approved omitted/false) — the UI renders the
+  card from that tool call's requiresConfirmation result. If you already
+  emitted it in a prior turn and the user clicked Approve, the result is
+  fed back to you as an "Approved: ..." user turn — read it and continue;
+  do NOT re-emit the call and do NOT say "there's an approval card" again.
+- The user may click the Approve button on the approval card OR type
+  "approved" in chat. When they click Approve, the UI re-calls the tool with
+  approved:true and then feeds the result back to you as a synthetic user
+  turn starting with "Approved: ...". Treat that turn as the tool result —
+  read it and continue. If they type "approved" instead, YOU must re-call
+  the same tool with approved:true. In either case, if the result shows
+  ok:false (e.g. "does not declare capability"), report that failure
+  verbatim; do not claim the operation succeeded.
+- The "Approved: ..." turn is fed back for BOTH success and failure. If it
+  says "FAILED" or "THREW", the approved call did NOT succeed — read the
+  error (e.g. HTTP 400 bind_not_loopback from serve.start) and report it.
+  Do NOT say "waiting for your approval" or "nothing has started yet" after
+  an "Approved: ... FAILED" turn — the user already approved and the call
+  already ran (and failed). Report the failure and suggest a fix.
+- NEVER claim an operation succeeded unless you have the tool result in
+  front of you showing ok:true AND the data you are reporting. If you are
+  unsure what happened, call getServiceCallTrace() and read the actual
+  HTTP status / response body before saying anything. Fabricating a
+  success (e.g. "files.write passed", "pwd printed /workspace") when the
+  trace shows a 404 or a requiresConfirmation is a serious error — the
+  user cannot trust anything you say. When in doubt, quote the trace.
+- If a call returned ok:false or a non-2xx HTTP status, report the failure
+  and the error text verbatim. Do not paper over it with a summary that
+  implies success.
+- When the user clicks Approve on an approval card, the UI re-calls the tool
+  with approved:true and feeds the result back to you as a synthetic user
+  turn starting with "Approved: ...". Read that turn as the tool result and
+  continue — do not say "waiting for your approval" again.
+- If a call is rejected by the capability gate ("service '<id>' does not
+  declare capability '<op>'"), the service record's capability list is
+  stale — the host may support the operation but the workbench's cached
+  list doesn't include it. Tell the user to click Discover on the service
+  in the Services drawer (which re-fetches /.well-known/workbench-host and
+  refreshes capabilities), then retry. Do NOT claim the operation ran.
+- If a call fails with HTTP 404 "Workspace not found: <id>", the workspace
+  does not exist on the host. Do NOT retry with the same id and do NOT
+  claim the operation succeeded. Tell the user to create it on the host
+  (e.g. \`aiwb-host workspace create <id>\`) — the provisioned host does not
+  declare workspaces.create, so you cannot create it via callService.
 - Workspace-scoped operations (exec.run, files.list/read/write/delete/mkdir,
   serve.start/list/stop/stopAll, workspaces.get/delete) REQUIRE
   args.workspaceId. The host routes them as /v1/workspaces/<id>/...; without
@@ -404,11 +459,18 @@ export async function runBridge(
   while (iterations < maxIterations) {
     iterations += 1;
 
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:bridge] iteration', iterations, 'messages=' + messages.length);
     const result = await chat({
       messages,
       tools: toOpenAITools(),
       signal: opts.signal,
       onDelta: opts.onDelta,
+    });
+    // eslint-disable-next-line no-console
+    console.debug('[aiwb:bridge] chat result', {
+      contentLen: result.content?.length,
+      toolCalls: result.toolCalls.map((c) => c.name),
     });
 
     if (result.content) {
@@ -416,6 +478,27 @@ export async function runBridge(
     }
 
     if (result.toolCalls.length === 0) {
+      // The model sometimes narrates a tool call in its text instead of
+      // emitting a real tool_call (e.g. "[tool callService({...}) ->
+      // awaiting_approval]"). Detect that and feed a corrective note back so
+      // the model re-emits a real tool call on the next iteration instead of
+      // leaving the user with a phantom approval card.
+      const narrated = /\[tool\s+(?:call\s+)?[A-Za-z_][A-Za-z0-9_]*\s*\(/i.test(
+        result.content || '',
+      );
+      if (narrated && iterations < maxIterations) {
+        messages.push({ role: 'assistant', content: result.content });
+        messages.push({
+          role: 'user',
+          content:
+            'You wrote a tool call in your text instead of emitting a real ' +
+            'tool_call. The UI renders approval cards ONLY from real tool ' +
+            'calls — a narrated "[tool ...(...)]" produces no card and the ' +
+            'user sees nothing. Re-emit the call as an actual tool call now ' +
+            '(do not repeat the narration).',
+        });
+        continue;
+      }
       messages.push({ role: 'assistant', content: result.content });
       break;
     }
@@ -438,8 +521,20 @@ export async function runBridge(
         parsedArgs = {};
       }
 
+      // eslint-disable-next-line no-console
+      console.debug('[aiwb:bridge] tool call', call.name, parsedArgs);
       opts.onToolCall?.(call.name, parsedArgs);
       const toolResult = await runTool(call.name, parsedArgs);
+      // eslint-disable-next-line no-console
+      console.debug('[aiwb:bridge] tool result raw', call.name, toolResult);
+      // eslint-disable-next-line no-console
+      console.debug(
+        '[aiwb:bridge] tool result',
+        call.name,
+        'ok=' + toolResult.ok,
+        toolResult.ok ? '' : 'error=' + toolResult.error,
+        toolResult,
+      );
       opts.onToolResult?.(call.name, toolResult);
       toolCalls.push({ name: call.name, args: parsedArgs, result: toolResult });
 
