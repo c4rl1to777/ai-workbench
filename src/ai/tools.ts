@@ -450,6 +450,7 @@ const provisionHostHandler: ToolHandler = async (args) => {
       'files.list',
       'serve.start',
       'serve.list',
+      'serve.get',
       'serve.stop',
       'serve.stopAll',
       'peers.list',

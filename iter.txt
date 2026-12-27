@@ -1,0 +1,1 @@
+wire a UI affordance (Services drawer or chat card) to call serve.get for a single serve's status, and add a call.test.ts case asserting serve.get requires a workspace id and is gated by the `serve` capability.

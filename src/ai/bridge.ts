@@ -74,7 +74,7 @@ Operations (the capability names a service may declare):
   workspaces.list, workspaces.get, workspaces.create, workspaces.delete,
   exec.run,
   files.list, files.read, files.write, files.delete, files.mkdir,
-  serve.start, serve.list, serve.stop, serve.stopAll,
+  serve.start, serve.list, serve.get, serve.stop, serve.stopAll,
   audit.list,
   tokens.list, tokens.create, tokens.revoke,
   peers.list, peers.invite, peers.accept, peers.reject, peers.revoke

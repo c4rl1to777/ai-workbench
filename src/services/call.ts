@@ -17,6 +17,7 @@ export type HostOperation =
   | 'files.mkdir'
   | 'serve.start'
   | 'serve.list'
+  | 'serve.get'
   | 'serve.stop'
   | 'serve.stopAll'
   | 'audit.list'
@@ -218,6 +219,11 @@ const OPERATION_MAP: Record<string, OperationDef> = {
 
   'serve.start': { method: 'POST', path: (a) => `/v1/workspaces/${wsId(a)}/serve` },
   'serve.list': { method: 'GET', path: (a) => `/v1/workspaces/${wsId(a)}/serve` },
+  'serve.get': {
+    method: 'GET',
+    path: (a) =>
+      `/v1/workspaces/${wsId(a)}/serve/${encodeURIComponent(String(a.serveId ?? ''))}`,
+  },
   'serve.stop': {
     method: 'DELETE',
     path: (a) =>
@@ -345,6 +351,7 @@ export const WORKSPACE_SCOPED_OPERATIONS: ReadonlySet<string> = new Set([
   'files.mkdir',
   'serve.start',
   'serve.list',
+  'serve.get',
   'serve.stop',
   'serve.stopAll',
 ]);
@@ -366,7 +373,7 @@ export const SCOPE_TO_OPERATIONS: Record<string, string[]> = {
   // Bare "fs" (as advertised by older hosts / status.sh) expands to the full
   // files.* set so the callService gate accepts files.read/write/list.
   fs: ['files.read', 'files.write', 'files.delete', 'files.mkdir', 'files.list'],
-  serve: ['serve.start', 'serve.list', 'serve.stop', 'serve.stopAll'],
+  serve: ['serve.start', 'serve.list', 'serve.get', 'serve.stop', 'serve.stopAll'],
   peers: [
     'peers.list',
     'peers.invite',
