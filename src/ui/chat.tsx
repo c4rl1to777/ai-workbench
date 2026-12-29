@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { runBridge } from '../ai/bridge';
-import { runTool } from '../ai/tools';
+import { runTool, setCurrentChatId as setToolChatId } from '../ai/tools';
 import { SandboxPreview } from './sandbox-preview';
 import { registry } from '../sandbox/registry';
 import { serviceRegistry } from '../services/registry';
@@ -295,6 +295,195 @@ function ProvisionApprovalCard(props: ProvisionApprovalCardProps) {
   );
 }
 
+interface ServiceEditModalProps {
+  service: Service;
+  onClose: () => void;
+  onSaved: () => void;
+}
+
+function ServiceEditModal({ service, onClose, onSaved }: ServiceEditModalProps) {
+  const [name, setName] = useState<string>(service.name);
+  const [description, setDescription] = useState<string>(service.description ?? '');
+  const [baseUrl, setBaseUrl] = useState<string>(service.baseUrl);
+  const [capabilitiesText, setCapabilitiesText] = useState<string>(
+    (service.capabilities ?? []).join('\n'),
+  );
+  const [operationsText, setOperationsText] = useState<string>(
+    service.operations ? JSON.stringify(service.operations, null, 2) : '',
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState<boolean>(false);
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const onBackdropClick = (ev: MouseEvent) => {
+    if (ev.target === ev.currentTarget) onClose();
+  };
+
+  const onSave = async () => {
+    setError(null);
+    const nextName = name.trim();
+    if (!nextName) {
+      setError('name is required');
+      return;
+    }
+    const nextBaseUrl = baseUrl.trim();
+    if (!/^https?:\/\/\S+$/i.test(nextBaseUrl) && !/^wss?:\/\/\S+$/i.test(nextBaseUrl)) {
+      setError('baseUrl must be an http(s):// or ws(s):// URL');
+      return;
+    }
+    const nextCaps = capabilitiesText
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    let nextOps: Record<string, unknown> | undefined;
+    if (service.kind === 'custom') {
+      const raw = operationsText.trim();
+      if (raw.length > 0) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            setError('operations must be a JSON object');
+            return;
+          }
+          nextOps = parsed as Record<string, unknown>;
+        } catch (e) {
+          setError(
+            'operations JSON parse error: ' +
+              (e instanceof Error ? e.message : String(e)),
+          );
+          return;
+        }
+      } else {
+        nextOps = {};
+      }
+    }
+
+    const patch: Partial<Service> = {};
+    if (nextName !== service.name) patch.name = nextName;
+    if (description !== (service.description ?? '')) patch.description = description;
+    if (nextBaseUrl !== service.baseUrl) patch.baseUrl = nextBaseUrl;
+    if (nextCaps.join(',') !== (service.capabilities ?? []).join(',')) {
+      patch.capabilities = nextCaps;
+    }
+    if (service.kind === 'custom') {
+      const prevOps = service.operations ? JSON.stringify(service.operations) : '';
+      const nextOpsStr = nextOps ? JSON.stringify(nextOps) : '';
+      if (prevOps !== nextOpsStr) {
+        patch.operations = nextOps as Service['operations'];
+      }
+    }
+
+    if (Object.keys(patch).length === 0) {
+      onClose();
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await serviceRegistry.update(service.id, patch);
+      onSaved();
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div class="modal-overlay" onClick={onBackdropClick}>
+      <div class="modal-panel service-edit-modal">
+        <div class="modal-header">Edit service</div>
+        <div class="service-edit-readonly">
+          <div class="service-edit-ro-row">
+            <span class="service-edit-ro-label">id</span>
+            <span class="service-edit-ro-value">{service.id}</span>
+          </div>
+          <div class="service-edit-ro-row">
+            <span class="service-edit-ro-label">kind</span>
+            <span class="service-edit-kind-badge">{service.kind}</span>
+          </div>
+          <div class="service-edit-ro-row">
+            <span class="service-edit-ro-label">tokenRef</span>
+            <span class="service-edit-ro-value">{service.tokenRef}</span>
+            <span class="service-edit-ro-hint">edit via Set token button</span>
+          </div>
+        </div>
+        <label class="service-edit-field">
+          <span>Name</span>
+          <input
+            type="text"
+            value={name}
+            onInput={(e) => setName((e.target as HTMLInputElement).value)}
+          />
+        </label>
+        <label class="service-edit-field">
+          <span>Description</span>
+          <input
+            type="text"
+            value={description}
+            onInput={(e) => setDescription((e.target as HTMLInputElement).value)}
+          />
+        </label>
+        <label class="service-edit-field">
+          <span>Base URL</span>
+          <input
+            type="text"
+            value={baseUrl}
+            onInput={(e) => setBaseUrl((e.target as HTMLInputElement).value)}
+          />
+        </label>
+        <label class="service-edit-field">
+          <span>Capabilities (one per line)</span>
+          <textarea
+            rows={4}
+            value={capabilitiesText}
+            onInput={(e) =>
+              setCapabilitiesText((e.target as HTMLTextAreaElement).value)
+            }
+          />
+        </label>
+        {service.kind === 'custom' && (
+          <label class="service-edit-field">
+            <span>Operations map (JSON)</span>
+            <textarea
+              rows={6}
+              value={operationsText}
+              onInput={(e) =>
+                setOperationsText((e.target as HTMLTextAreaElement).value)
+              }
+            />
+          </label>
+        )}
+        {error && <div class="service-edit-error">{error}</div>}
+        <div class="modal-actions">
+          <button type="button" onClick={onClose} disabled={saving}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            class="btn-install"
+            onClick={() => void onSave()}
+            disabled={saving}
+          >
+            {saving ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 interface ServicesDrawerProps {
   open: boolean;
   onClose: () => void;
@@ -315,6 +504,7 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
     Array<{ ts: number; level: string; tag: string; message: string; data?: unknown }>
   >([]);
   const [traceOpen, setTraceOpen] = useState<boolean>(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
 
   const refresh = async () => {
     try {
@@ -610,6 +800,14 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
             <div class="services-item-actions">
               <button
                 type="button"
+                onClick={() => setEditingId(s.id)}
+                disabled={busy === s.id}
+                title="Edit name, description, baseUrl, capabilities"
+              >
+                Edit
+              </button>
+              <button
+                type="button"
                 onClick={() => void onDiscover(s.id)}
                 disabled={busy === s.id}
                 title="GET /.well-known/workbench-host and populate capabilities"
@@ -659,6 +857,18 @@ function ServicesDrawer({ open, onClose }: ServicesDrawerProps) {
           <li class="services-empty">No services registered.</li>
         )}
       </ul>
+      {editingId &&
+        (() => {
+          const svc = services.find((s) => s.id === editingId);
+          if (!svc) return null;
+          return (
+            <ServiceEditModal
+              service={svc}
+              onClose={() => setEditingId(null)}
+              onSaved={() => void refresh()}
+            />
+          );
+        })()}
     </aside>
   );
 }
@@ -1224,6 +1434,10 @@ export function ChatPanel({ sidebarOpen = true }: ChatPanelProps = {}) {
     });
     const chatForTurn = latestChat ?? currentChat;
     const turnMessages = chatForTurn.messages;
+    // Expose the current chat id to tools (getRecentCalls reads the chat
+    // record to recall past tool calls). Set before runBridge so the tool
+    // queries the right chat.
+    setToolChatId(chatForTurn.id);
 
     // Include a compact summary of prior tool calls in the history so the
     // model knows what it already did. Without this, after an approval the

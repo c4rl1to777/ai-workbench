@@ -17,6 +17,11 @@ import {
   type NormalizedResponse,
   type SandboxResponseInit,
 } from './response';
+import {
+  KNOWN_CTX_NAMESPACE_METHODS,
+  CTX_NAMESPACE_METHOD_LIST,
+  suggestClosest,
+} from '../sandbox/api-surface';
 
 export { MIME_TABLE, mimeForPath, normalizeResponse };
 export type { NormalizedResponse, SandboxResponseInit };
@@ -51,6 +56,28 @@ function hasPerm(
 
 function permissionDenied(cap: string): Error {
   return new Error(`permission denied: ${cap}`);
+}
+
+/**
+ * When a sandbox throws "X is not a function" where X is ctx.<ns>.<method>,
+ * append a hint listing the available methods on ctx.<ns>. Reads the method
+ * list from src/sandbox/api-surface.ts (single source of truth).
+ */
+function augmentCtxError(message: string): string {
+  const m = /ctx\.([A-Za-z_$][A-Za-z0-9_$]*)\.([A-Za-z_$][A-Za-z0-9_$]*)\s+is not a function/.exec(
+    message,
+  );
+  if (!m) return message;
+  const ns = m[1];
+  const method = m[2];
+  const methods = KNOWN_CTX_NAMESPACE_METHODS.get(ns);
+  if (!methods || methods.has(method)) return message;
+  const available = CTX_NAMESPACE_METHOD_LIST.get(ns) ?? [];
+  const suggestion = suggestClosest(method, available);
+  const hint =
+    `Hint: ctx.${ns} methods are ${available.join(', ')}.` +
+    (suggestion ? ` Did you mean ctx.${ns}.${suggestion}?` : '');
+  return `${message}. ${hint}`;
 }
 
 async function getOpfsRoot(): Promise<FileSystemDirectoryHandle> {
@@ -556,7 +583,8 @@ async function runTask(taskId: string): Promise<RunResult> {
     );
     return { ok: true };
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
+    const rawMessage = e instanceof Error ? e.message : String(e);
+    const message = augmentCtxError(rawMessage);
     try {
       await queue.fail(taskId, message);
     } catch {
@@ -617,7 +645,8 @@ async function runEntry(
     }
     return normalized;
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
+    const rawMessage = e instanceof Error ? e.message : String(e);
+    const message = augmentCtxError(rawMessage);
     return {
       status: 500,
       headers: { 'content-type': 'text/plain; charset=utf-8' },

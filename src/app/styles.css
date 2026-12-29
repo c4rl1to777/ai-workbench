@@ -1668,6 +1668,99 @@ body.resizing * {
   font-family: var(--font-mono);
 }
 
+/* ---------- Service edit modal ---------- */
+
+.service-edit-modal {
+  max-width: 520px;
+}
+
+.service-edit-readonly {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--space-1);
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.service-edit-ro-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
+.service-edit-ro-label {
+  color: var(--text-muted);
+  font-weight: 600;
+  min-width: 64px;
+}
+
+.service-edit-ro-value {
+  font-family: var(--font-mono);
+  color: var(--text);
+}
+
+.service-edit-ro-hint {
+  color: var(--text-dim);
+  font-size: 11px;
+  font-style: italic;
+}
+
+.service-edit-kind-badge {
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.service-edit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.service-edit-field > span {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.service-edit-field input,
+.service-edit-field textarea {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  padding: 6px var(--space-1);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  resize: vertical;
+}
+
+.service-edit-field input:focus,
+.service-edit-field textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.service-edit-error {
+  color: var(--red);
+  font-size: 12px;
+  padding: var(--space-1);
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid var(--red);
+  border-radius: var(--radius-sm);
+}
+
 /* ---------- Mini browser ---------- */
 
 .mini-browser {

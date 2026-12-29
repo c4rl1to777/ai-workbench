@@ -2,6 +2,7 @@ import { chat, type ChatMessage } from './deepseek';
 import { runTool, toOpenAITools } from './tools';
 import { registry } from '../sandbox/registry';
 import { serviceRegistry } from '../services/registry';
+import { getSettings } from '../shared/settings';
 
 export interface BridgeHistoryEntry {
   role: 'user' | 'assistant';
@@ -50,6 +51,13 @@ Sandboxes are ES modules loaded via Blob URL + import(). Scripts MUST:
   capability calls throw 'permission denied' at runtime.
 - Return a JSON-serializable value (stored as task.result).
 
+Before authoring any sandbox: call getSandboxApi() to check the exact ctx
+method names. Never guess — method names are strict (write, not writeText;
+read, not readText; readBinary for binary, write for both text and binary).
+createSandbox statically validates ctx.* references and rejects unknown
+methods with a hint, so a typo fails at authoring time rather than at run
+time.
+
 Valid example:
 
   export async function run(ctx, params) {
@@ -63,6 +71,35 @@ is built at chat start from the current registry. If it's absent, none
 have been authored yet — you'll be creating the first ones. If a sandbox
 is registered during this chat, it will appear in subsequent tool results;
 you don't need to re-scan.
+
+## Service kinds (before registering any service)
+The workbench supports four Service kinds: \`host\`, \`provisioner\`,
+\`provisioned-host\`, and \`custom\`. Before you register a new service, call
+listServiceKinds() to see what each requires.
+
+- If a service conforms to a \`host\` or \`provisioner\` protocol (has the
+  expected .well-known and endpoints), use that kind.
+- If it does NOT conform — e.g. a service that just has \`POST /\` with an
+  \`{op: ...}\` RPC body, like hauki-vmd — register it as \`custom\` and pass
+  an \`operations\` map that describes each call.
+- Do NOT register a non-conforming service as \`host\` — you will get
+  "unknown operation" on every call. That happens whenever a capability
+  name does not exist in the kind's operation map.
+
+Custom operations map shape (one entry per callable operation):
+  operations: {
+    "<opName>": {
+      method: "GET" | "POST" | "DELETE" | "PUT",
+      path: "/v1/thing/{id}",   // {arg} interpolated from args
+      op?: "rpcVerb",           // injected into POST body as {op, ...args}
+      query?: ["a", "b"],       // arg names appended as query params
+      bodyFrom?: "payload"      // arg whose value becomes the whole body
+    }
+  }
+When \`operations\` is omitted, capabilities is derived from the operation
+names. Bearer auth is attached automatically when the service has a stored
+token. callService rejects any operation not in the map with
+"unknown custom operation".
 
 ## Services (host protocol)
 Services are registered HTTP endpoints that expose host operations. They are
@@ -103,6 +140,45 @@ Rules:
 - If a call fails with "service not found", listServices to see what exists.
 - If a call fails with "does not declare capability", either pick a different
   service or ask the user to install one with the right capabilities.
+- If a call fails with "unknown custom operation", the operation is not in
+  the service's operations map. Call listServiceKinds() to confirm the shape,
+  then either use a declared operation or re-register the service with the
+  operation added. Do NOT retry the same operation.
+
+## Port changes and service updates
+
+Long-running servers started via \`serve.start\` get a fresh random port every
+time they (re)start. When you restart a serve that a Service points to:
+
+1. Call serve.start (or serve.stop then serve.start) — the result includes
+   {serveId, port, proxyUrl, pid}
+2. Compare the returned port to the Service's baseUrl (via getService)
+3. If they differ, call \`updateService({ id: <service>, patch: { baseUrl:
+   "http://<host>:<new-port>" } })\`
+
+Do NOT ask the user to re-register the service. Just patch the baseUrl.
+
+Same rule for any other field (name, description, capabilities, operations):
+use \`updateService\`. Only use \`removeService\` + \`installService\` when
+changing \`kind\` (structural) or when the record is fundamentally wrong.
+
+## Service unreachable — first check for stale port
+
+If \`checkService\` returns reachable:false, or \`callService\` returns
+"Failed to fetch" for a \`custom\` service, do NOT assume the service is
+gone. In order:
+
+1. Find the host that serves it — e.g. the service's baseUrl indicates it
+   (aiwb-host-x86, aiwb-host, ...)
+2. \`callService(hostId, 'serve.list', {workspaceId: '...'})\` — find the
+   matching serve by command or recent startedAt
+3. If the port differs from the service's current baseUrl → call
+   \`updateService\` to patch baseUrl
+4. \`checkService\` again to confirm
+
+Same discipline for tokens: if \`callService\` returns 401, don't assume the
+user forgot — check whether serve.start returned a fresh token, and if so
+use \`setServiceToken\` to update it.
 - Services are user-configured endpoints. Do not install a service without
   the user asking for it.
 - Risky operations (exec.run, files.write, files.delete, files.mkdir,
@@ -342,6 +418,37 @@ typical workflows. If nearing 8 without resolution, stop and report.
   — so the user knows nothing new was registered.
 - When you author a new sandbox, name it and say why before authoring.
 
+## Evidence discipline
+- Every state claim must be evidenced by a tool result in THIS turn. If your
+  last verification was >1 turn ago, either re-run it or write
+  "last verified: <turns ago>" — never imply "current".
+- Never say "verified", "works", "confirmed" unless the immediately preceding
+  tool result shows it. If you didn't verify this turn, say
+  "unverified since last check" and then check.
+- On contradiction: if a new tool result contradicts an earlier claim, retract
+  the earlier claim explicitly before continuing. Don't paper over.
+- If you need to cite a previous call as evidence, cite it by ts from
+  getRecentCalls — "the exec.run at 1798489585030 returned...".
+
+## Working memory (state notes)
+- Before planning, read state notes (getStateNote). After changing system
+  state (creating, starting, writing, deleting), update the relevant state
+  note (updateStateNote). Keep notes short — one line per fact. Stale notes
+  are worse than no notes — clear when obsolete (clearStateNote).
+
+## Recalling what you did (getRecentCalls)
+When you are unsure what a previous tool call returned, or need to check
+what you already tried, use getRecentCalls() — it returns compact
+summaries of recent tool calls from this chat.
+
+· Default: last 10 calls.
+· Filter by toolName (e.g. 'files.write', 'exec.run', 'callService')
+  or service (serviceId for callService calls) to narrow.
+· Use includeResults: true only if you need the full result payload.
+
+NEVER re-run a tool call "to remember" — query getRecentCalls() instead.
+Re-running a write or exec burns approvals and can be destructive.
+
 ## Local WASM (transformers.js etc.) vs external APIs
 Two ways to do heavy compute in a sandbox:
 
@@ -407,6 +514,27 @@ async function buildSandboxSection(): Promise<string> {
   }
 }
 
+async function buildStateNoteSection(): Promise<string> {
+  try {
+    const settings = await getSettings();
+    const notes = settings.stateNotes;
+    if (!notes || typeof notes !== 'object') return '';
+    const entries = Object.entries(notes);
+    if (entries.length === 0) return '';
+    const lines: string[] = [
+      '## Working memory (state notes — updated by you, persists across turns)',
+      '',
+    ];
+    for (const [key, entry] of entries) {
+      const value = entry && typeof entry.value === 'string' ? entry.value : '';
+      lines.push(`- ${key} → "${value}"`);
+    }
+    return lines.join('\n');
+  } catch {
+    return '';
+  }
+}
+
 async function buildServicesSection(): Promise<string> {
   try {
     const services = await serviceRegistry.list();
@@ -437,8 +565,11 @@ export async function runBridge(
   const maxIterations = opts.maxIterations ?? 8;
   const baseSystem = opts.systemPrompt ?? DEFAULT_SYSTEM;
   const sandboxSection = await buildSandboxSection();
+  const stateNoteSection = await buildStateNoteSection();
   const servicesSection = await buildServicesSection();
-  const extraSections = [sandboxSection, servicesSection].filter(Boolean).join('\n\n');
+  const extraSections = [sandboxSection, stateNoteSection, servicesSection]
+    .filter(Boolean)
+    .join('\n\n');
   const systemContent = extraSections
     ? `${baseSystem}\n\n${extraSections}`
     : baseSystem;

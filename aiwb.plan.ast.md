@@ -115,10 +115,91 @@
 
 ### GLOBAL {state-global-0001}
 > current_phase: aiwb-phase-0008
-> ai_focus: v1.2.0 shipped — remote LXC compute via chat
-> iteration_goal: "Pause point. No active round. Next options: serve.start test, file round-trip, peer federation UI, or cross-network via Tailscale wss://."
-> iteration_instructions: ""
-> context_files: [aiwb-file-0083, aiwb-file-0019, aiwb-file-0017, aiwb-file-0018, aiwb-file-0077, aiwb-file-0071, aiwb-file-0006, aiwb-file-0007, aiwb-file-0016, aiwb-file-0005, aiwb-file-0035, aiwb-file-0046, aiwb-file-0010, aiwb-file-0011, aiwb-file-0063, aiwb-file-0084, aiwb-file-0079, aiwb-file-0080, aiwb-file-0076, aiwb-file-0086, aiwb-file-0028, aiwb-file-0014, aiwb-file-0013, aiwb-file-0060, duckeng-file-0001, aiwb-file-0050, aiwb-file-0008, aiwb-file-0009]
+> ai_focus: UI edit dialog for services — editable fields in Services drawer
+> iteration_goal: Add an 'Edit' button to each service row in the Services drawer. Opens a modal with editable name, description, baseUrl, capabilities, and (for custom kind) operations JSON. Save calls serviceRegistry.update. Token editing remains on the existing 'Set token' button.
+> iteration_instructions: |
+  ROUND: UI edit dialog for services (in Services drawer)
+  
+  CONTEXT
+  
+  Services drawer currently has per-service actions: Discover / Check / Remove /
+  Set token. There is no way to edit baseUrl, name, description, capabilities,
+  or (for custom-kind) the operations map.
+  
+  Round A (just landed) added AI-side tools: updateService, removeService,
+  setServiceToken. The UI now needs a matching "Edit" affordance so the user
+  can do the same edits without going through chat.
+  
+  --- TASK: add an "Edit" button per service row that opens a modal ---
+  
+  1. Find the Services drawer. Look in src/ui/chat.tsx first — the drawer that
+     lists hauki-vmd, lxc-provisioner, aiwb-host-x86. If it's not there, grep
+     for "Set token" or "Discover" — that's the row template.
+  
+  2. Add an "Edit" button to each service row (next to Discover/Check/Remove/
+     Set token).
+  
+  3. Clicking "Edit" opens a modal. The modal has form fields:
+  
+     READONLY (display-only, no input):
+       - id  (monospace)
+       - kind  (as a small badge)
+       - tokenRef  (monospace, hint text "edit via Set token button")
+  
+     EDITABLE:
+       - name  (single-line text input)
+       - description  (single-line text input, optional)
+       - baseUrl  (single-line text input, URL-shape validation on save)
+       - capabilities  (textarea — one capability per line, trimmed; each line
+         becomes one array element)
+       - operations  (textarea — JSON; ONLY shown for kind='custom'
+         services. Label it "Operations map (JSON)". Validate with
+         JSON.parse before save; show the error inline if it fails.)
+  
+     Buttons:
+       - "Save" — calls serviceRegistry.update(id, patch) where patch is:
+         { name?, description?, baseUrl?, capabilities?, operations? }
+         Only include fields that changed (compare to current record).
+         Close modal on success.
+       - "Cancel" — closes without changes
+  
+     On save error (e.g. invalid JSON in operations): show the error inline
+     above the Save button and keep the modal open.
+  
+  4. Reuse existing modal styles. Look at sandbox-preview.tsx for the pattern —
+     .modal-overlay, .modal-panel, .modal-actions classes (or whatever the
+     codebase uses). If a class doesn't exist, add it to styles.css with
+     minimal rules.
+  
+  5. Style: consistent with the existing Services drawer. The modal can be
+     fairly plain — text inputs, one textarea for capabilities, one textarea
+     for operations (custom only). No fancy auto-save or field-level validation
+     beyond URL-shape and JSON.parse.
+  
+  -- CONSTRAINTS --
+  
+  - Do NOT change serviceRegistry.update behavior — it already exists.
+  - Do NOT change the AI tools (that's Round A, just landed).
+  - Do NOT change how "Set token" works — token editing stays as its own
+    button (it's a security-sensitive action, and the field is set to a
+    runtime-provided value).
+  - Do NOT add drag-reorder or field-removal for capabilities — the AI or the
+    user can edit the textarea manually.
+  - Keep it minimal — one modal, no fancy components.
+  
+  -- AFTER ACCEPT --
+  
+  Verify in browser:
+  1. Open Services drawer → click Edit on hauki-vmd → modal shows all fields
+     prefilled, kind='custom' means operations textarea is visible.
+  2. Change description → Save → record shows new description, baseUrl
+     unchanged, calls still work.
+  3. Change baseUrl to a bogus port → Save → checkService returns unreachable
+     (expected). Change back → reachable.
+  4. For a non-custom service (aiwb-host-x86, kind='host') → Edit modal shows
+     the fields but NOT the operations textarea.
+  5. Invalid JSON in operations textarea → Save → inline error shown, no save.
+> context_files: [aiwb-file-0019, aiwb-file-0040, aiwb-file-0077, aiwb-file-0076, aiwb-file-0050]
 > last_build_id: ""
 > last_build_status: success
 
@@ -1168,6 +1249,21 @@
 ### aiwb-file-0098 {aiwb-file-0098}
 > type: file
 > path: state/instances.json
+> role: target
+> include: full
+> status: active
+
+### aiwb-file-0099 {aiwb-file-0099}
+> type: file
+> path: src/sandbox/api-surface.ts
+> role: target
+> include: full
+> status: active
+> description: Single source of truth for the sandbox ctx capability surface (namespaces, methods, permissions, script format); read by getSandboxApi(), createSandbox validation, and executor error hints.
+
+### aiwb-file-00110 {aiwb-file-00110}
+> type: file
+> path: src/services/kinds.ts
 > role: target
 > include: full
 > status: active

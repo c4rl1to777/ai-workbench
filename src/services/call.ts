@@ -1,5 +1,5 @@
 import { serviceRegistry } from './registry';
-import type { Service } from './types';
+import type { Service, CustomOperation } from './types';
 
 export type HostOperation =
   | 'health.check'
@@ -654,6 +654,122 @@ async function callServiceWss(
   }
 }
 
+function interpolatePath(
+  path: string,
+  args: Record<string, unknown>,
+): string {
+  return path.replace(/\{([A-Za-z_$][A-Za-z0-9_$]*)\}/g, (_m, name: string) => {
+    const v = args[name];
+    return v === undefined || v === null ? '' : encodeURIComponent(String(v));
+  });
+}
+
+async function dispatchCustom(
+  id: string,
+  service: Service,
+  operation: string,
+  opDef: CustomOperation,
+  args: Record<string, unknown>,
+  token: string | null,
+): Promise<CallServiceResult> {
+  const base = service.baseUrl.replace(/\/+$/, '');
+  const path = interpolatePath(opDef.path || '/', args);
+  let url = base + (path.startsWith('/') ? path : '/' + path);
+  if (Array.isArray(opDef.query) && opDef.query.length > 0) {
+    const parts: string[] = [];
+    for (const name of opDef.query) {
+      const v = args[name];
+      if (v === undefined || v === null) continue;
+      parts.push(`${encodeURIComponent(name)}=${encodeURIComponent(String(v))}`);
+    }
+    if (parts.length > 0) {
+      url += (url.includes('?') ? '&' : '?') + parts.join('&');
+    }
+  }
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (token) headers['authorization'] = `Bearer ${token}`;
+  const method = opDef.method;
+  let body: string | undefined;
+  if (opDef.op) {
+    // RPC-style: inject { op: "<name>", ...args } into the body. The op name
+    // is the declared op, not the operation key, so a service can expose
+    // several operations that share one RPC verb.
+    body = JSON.stringify({ op: opDef.op, ...args });
+  } else if (method === 'POST' || method === 'PUT') {
+    if (opDef.bodyFrom && args[opDef.bodyFrom] !== undefined) {
+      body = JSON.stringify(args[opDef.bodyFrom]);
+    } else {
+      body = JSON.stringify(args ?? {});
+    }
+  }
+  const init: RequestInit = { method, headers };
+  if (body !== undefined) init.body = body;
+  const traceStarted = Date.now();
+  diag('info', 'custom', `FETCH ${method} ${url}`, {
+    op: opDef.op,
+    hadToken: !!token,
+    body,
+  });
+  let res: Response;
+  try {
+    res = await fetch(url, init);
+  } catch (fetchErr) {
+    const msg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+    diag('error', 'custom', `FETCH FAILED ${method} ${url}: ${msg}`);
+    pushTrace({
+      ts: Date.now(),
+      serviceId: id,
+      operation,
+      method,
+      url,
+      requestBody: body,
+      error: msg,
+      durationMs: Date.now() - traceStarted,
+      hadToken: !!token,
+    });
+    try {
+      await serviceRegistry.update(id, { status: 'unreachable' });
+    } catch {
+      /* ignore */
+    }
+    return { ok: false, error: msg };
+  }
+  const text = await res.text();
+  let parsed: unknown = text;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    /* keep text */
+  }
+  pushTrace({
+    ts: Date.now(),
+    serviceId: id,
+    operation,
+    method,
+    url,
+    requestBody: body,
+    httpStatus: res.status,
+    responseBody: parsed,
+    durationMs: Date.now() - traceStarted,
+    hadToken: !!token,
+  });
+  if (res.status < 200 || res.status >= 300) {
+    const detail =
+      parsed && typeof parsed === 'object'
+        ? (parsed as Record<string, unknown>).detail ??
+          (parsed as Record<string, unknown>).error
+        : undefined;
+    const bodyText = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
+    return {
+      ok: false,
+      error: `HTTP ${res.status}${detail ? ` (${String(detail)})` : ''}: ${bodyText}`,
+      data: parsed,
+    };
+  }
+  await serviceRegistry.update(id, { status: 'reachable', lastSeenAt: Date.now() });
+  return { ok: true, data: parsed };
+}
+
 export async function callService(
   id: string,
   operation: string,
@@ -687,6 +803,33 @@ export async function callService(
       },
       args,
     });
+    if ((service.kind as string) === 'custom') {
+      const opDef = service.operations?.[operation];
+      if (!opDef) {
+        const known = Object.keys(service.operations ?? {}).join(', ') || '(none)';
+        return {
+          ok: false,
+          error:
+            `unknown custom operation: ${operation} (declared: ${known}). ` +
+            'Custom services only accept operations declared in their ' +
+            'operations map — call listServiceKinds() for the shape, or ' +
+            're-register the service with the operation added.',
+        };
+      }
+      const token = await resolveToken(service);
+      if (service.tokenRef && !token) {
+        diag('error', 'call', `service '${id}' requires a token but none is stored`, {
+          serviceId: id,
+          tokenRef: service.tokenRef,
+          operation,
+        });
+        return {
+          ok: false,
+          error: `service '${id}' requires a token (tokenRef '${service.tokenRef}') but none is stored`,
+        };
+      }
+      return dispatchCustom(id, service, operation, opDef, args, token);
+    }
     const isProvisioner = service.kind === 'provisioner';
     const op = isProvisioner
       ? PROVISIONER_OPERATION_MAP[operation]
@@ -715,9 +858,14 @@ export async function callService(
         error: `unknown operation: ${operation} (known: ${listOperations().join(', ')})`,
       };
     }
-    if (service.kind === 'provisioner') {
+    if (
+      service.kind === 'provisioner' ||
+      service.kind === 'provisioned-host'
+    ) {
       // Provisioner caps are short verbs ('provision','exec','fs') and the
       // operation ids are different — exact string match doesn't work. Skip.
+      // (Custom services never reach this point: they are dispatched above
+      // via dispatchCustom, before the OPERATION_MAP lookup.)
     } else if (!service.capabilities.includes(operation)) {
       // provisioned-host services are gated here: their capabilities are
       // normalized to dotted operation names at registration time (see

@@ -3,7 +3,16 @@ export type ServiceKind =
   | 'peer'
   | 'external-api'
   | 'provisioner'
-  | 'provisioned-host';
+  | 'provisioned-host'
+  | 'custom';
+
+export interface CustomOperation {
+  method: 'GET' | 'POST' | 'DELETE' | 'PUT';
+  path: string;
+  op?: string;
+  query?: string[];
+  bodyFrom?: string;
+}
 export type ServiceOwner = 'self' | 'peer' | 'third-party';
 export type ServiceStatus = 'reachable' | 'unreachable' | 'unchecked';
 
@@ -34,4 +43,5 @@ export interface Service {
   tokenRef: string;
   provisionedBy?: ProvisionedBy;
   costEstimate?: CostEstimate;
+  operations?: Record<string, CustomOperation>;
 }

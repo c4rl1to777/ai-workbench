@@ -13,7 +13,19 @@ import {
   probeServeUrl,
   probeServeViaProxy,
 } from '../services/call';
+import { listServiceKinds } from '../services/kinds';
 import { getSettings, setSettings } from '../shared/settings';
+import { getChat, listChats } from '../shared/chat-store';
+import type { ChatRecord } from '../shared/types';
+import {
+  getSandboxApiSurface,
+  KNOWN_CTX_NAMESPACES,
+  KNOWN_CTX_METHODS,
+  KNOWN_CTX_NAMESPACE_METHODS,
+  KNOWN_CTX_PROPERTIES,
+  CTX_NAMESPACE_METHOD_LIST,
+  suggestClosest,
+} from '../sandbox/api-surface';
 
 export interface ToolHandler {
   (args: Record<string, unknown>): Promise<{ ok: boolean; data?: unknown; error?: string }>;
@@ -793,6 +805,87 @@ const BANNED_SCRIPT_PATTERNS: { pattern: RegExp; reason: string }[] = [
 
 const REMOTE_IMPORT_PATTERN = /\bimport\s*\(\s*['"`]https?:\/\//;
 
+interface CtxValidationIssue {
+  kind: 'namespace' | 'method' | 'property';
+  reference: string;
+  suggestion: string | null;
+  available: string[];
+}
+
+/**
+ * Static scan of a sandbox script for ctx.* references and validate them
+ * against the known ctx surface (src/sandbox/api-surface.ts). Catches typos
+ * like ctx.fs.writeText / ctx.fs.readText / ctx.fs.listDir at authoring time
+ * so the AI self-corrects on the same round instead of burning an approval.
+ */
+function validateCtxReferences(script: string): CtxValidationIssue[] {
+  const issues: CtxValidationIssue[] = [];
+  const seen = new Set<string>();
+
+  // ctx.<ns>.<method>
+  const nsMethodRe = /\bctx\.([A-Za-z_$][A-Za-z0-9_$]*)\.([A-Za-z_$][A-Za-z0-9_$]*)/g;
+  let m: RegExpExecArray | null;
+  while ((m = nsMethodRe.exec(script)) !== null) {
+    const ns = m[1];
+    const method = m[2];
+    const ref = `ctx.${ns}.${method}`;
+    if (seen.has(ref)) continue;
+    seen.add(ref);
+    if (!KNOWN_CTX_NAMESPACES.has(ns)) {
+      // Could be a property access on a non-namespace (e.g. ctx.params.foo).
+      // Only flag if it looks like a namespace call (followed by "(").
+      const after = script.slice(m.index + m[0].length);
+      if (/^\s*\(/.test(after)) {
+        const suggestion = suggestClosest(ns, [...KNOWN_CTX_NAMESPACES]);
+        issues.push({
+          kind: 'namespace',
+          reference: ref,
+          suggestion: suggestion ? `ctx.${suggestion}` : null,
+          available: [...KNOWN_CTX_NAMESPACES],
+        });
+      }
+      continue;
+    }
+    const methods = KNOWN_CTX_NAMESPACE_METHODS.get(ns);
+    if (methods && !methods.has(method)) {
+      const available = CTX_NAMESPACE_METHOD_LIST.get(ns) ?? [];
+      const suggestion = suggestClosest(method, available);
+      issues.push({
+        kind: 'method',
+        reference: ref,
+        suggestion: suggestion ? `ctx.${ns}.${suggestion}` : null,
+        available,
+      });
+    }
+  }
+
+  // ctx.<name> (top-level method or property)
+  const topRe = /\bctx\.([A-Za-z_$][A-Za-z0-9_$]*)\b(?!\s*\.)/g;
+  while ((m = topRe.exec(script)) !== null) {
+    const name = m[1];
+    const ref = `ctx.${name}`;
+    if (seen.has(ref)) continue;
+    if (KNOWN_CTX_NAMESPACES.has(name)) continue;
+    if (KNOWN_CTX_METHODS.has(name)) continue;
+    if (KNOWN_CTX_PROPERTIES.has(name)) continue;
+    seen.add(ref);
+    const candidates = [
+      ...KNOWN_CTX_METHODS,
+      ...KNOWN_CTX_PROPERTIES,
+      ...KNOWN_CTX_NAMESPACES,
+    ];
+    const suggestion = suggestClosest(name, candidates);
+    issues.push({
+      kind: 'property',
+      reference: ref,
+      suggestion: suggestion ? `ctx.${suggestion}` : null,
+      available: candidates,
+    });
+  }
+
+  return issues;
+}
+
 function normalizePermissionSet(perms: readonly string[]): string {
   return [...new Set(perms)].sort().join('|');
 }
@@ -872,6 +965,24 @@ const createSandboxHandler: ToolHandler = async (args) => {
     };
   }
 
+  const ctxIssues = validateCtxReferences(script);
+  if (ctxIssues.length > 0) {
+    const first = ctxIssues[0];
+    const hintParts: string[] = [];
+    if (first.suggestion) hintParts.push(`Did you mean ${first.suggestion}?`);
+    hintParts.push(`Available: ${first.available.join(', ')}`);
+    return {
+      ok: false,
+      error: `unknown ctx method: ${first.reference}`,
+      hints: hintParts.join(' '),
+      issues: ctxIssues.map((i) => ({
+        reference: i.reference,
+        suggestion: i.suggestion,
+        available: i.available,
+      })),
+    } as { ok: boolean; data?: unknown; error?: string };
+  }
+
   if (intentional !== true) {
     try {
       const existing = await registry.list();
@@ -922,6 +1033,22 @@ const createSandboxHandler: ToolHandler = async (args) => {
   };
 };
 
+const getSandboxApiHandler: ToolHandler = async () => {
+  try {
+    return { ok: true, data: getSandboxApiSurface() };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const listServiceKindsHandler: ToolHandler = async () => {
+  try {
+    return { ok: true, data: { kinds: listServiceKinds() } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
 const listServicesHandler: ToolHandler = async () => {
   try {
     const services = await serviceRegistry.list();
@@ -946,7 +1073,7 @@ const listServicesHandler: ToolHandler = async () => {
 
 const installServiceHandler: ToolHandler = async (args) => {
   try {
-    const { id, name, description, kind, baseUrl, owner, capabilities, protocolVersion, tokenRef } =
+    const { id, name, description, kind, baseUrl, owner, capabilities, protocolVersion, tokenRef, operations } =
       (args ?? {}) as Record<string, unknown>;
     if (typeof id !== 'string' || id.length === 0) {
       return { ok: false, error: 'id is required and must be a non-empty string' };
@@ -965,23 +1092,151 @@ const installServiceHandler: ToolHandler = async (args) => {
         data: { id: existing.id, name: existing.name },
       };
     }
+    const ops =
+      operations && typeof operations === 'object' && !Array.isArray(operations)
+        ? (operations as Record<string, any>)
+        : undefined;
+    const kindStr = typeof kind === 'string' ? kind : 'host';
+    if (kindStr === 'custom' && (!ops || Object.keys(ops).length === 0)) {
+      return {
+        ok: false,
+        error:
+          'kind "custom" requires an operations map — pass operations: ' +
+          '{ "<opName>": { method, path, op?, query?, bodyFrom? } }. ' +
+          'Call listServiceKinds() for the shape.',
+      };
+    }
+    const caps = Array.isArray(capabilities)
+      ? capabilities.filter((c): c is string => typeof c === 'string')
+      : ops
+        ? Object.keys(ops)
+        : [];
     const service = {
       id,
       name,
       description: typeof description === 'string' ? description : '',
-      kind: (typeof kind === 'string' ? kind : 'host') as any,
+      kind: kindStr as any,
       baseUrl,
       owner: (typeof owner === 'string' ? owner : 'self') as any,
-      capabilities: Array.isArray(capabilities)
-        ? capabilities.filter((c): c is string => typeof c === 'string')
-        : [],
+      capabilities: caps,
       protocolVersion: typeof protocolVersion === 'string' ? protocolVersion : undefined,
       addedAt: Date.now(),
       status: 'unchecked' as const,
       tokenRef: typeof tokenRef === 'string' ? tokenRef : '',
+      ...(ops ? { operations: ops } : {}),
     };
     await serviceRegistry.register(service);
     return { ok: true, data: service };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const IMMUTABLE_SERVICE_FIELDS = new Set<string>([
+  'id',
+  'kind',
+  'tokenRef',
+  'addedAt',
+]);
+
+const MUTABLE_SERVICE_FIELDS = new Set<string>([
+  'name',
+  'description',
+  'baseUrl',
+  'owner',
+  'capabilities',
+  'operations',
+  'status',
+  'lastSeenAt',
+  'protocolVersion',
+  'provisionedBy',
+  'costEstimate',
+]);
+
+const updateServiceHandler: ToolHandler = async (args) => {
+  try {
+    const { id, patch } = (args ?? {}) as { id?: unknown; patch?: unknown };
+    if (typeof id !== 'string' || id.length === 0) {
+      return { ok: false, error: 'id is required and must be a non-empty string' };
+    }
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      return { ok: false, error: 'patch is required and must be an object' };
+    }
+    const existing = await serviceRegistry.get(id);
+    if (!existing) {
+      return { ok: false, error: 'service not found: ' + id };
+    }
+    const patchObj = patch as Record<string, unknown>;
+    for (const key of Object.keys(patchObj)) {
+      if (IMMUTABLE_SERVICE_FIELDS.has(key)) {
+        return { ok: false, error: `cannot patch ${key}: immutable` };
+      }
+      if (key === 'provisionedBy') {
+        const pb = patchObj[key];
+        if (pb && typeof pb === 'object' && !Array.isArray(pb)) {
+          const pbObj = pb as Record<string, unknown>;
+          if ('provisionerId' in pbObj) {
+            return {
+              ok: false,
+              error: 'cannot patch provisionedBy.provisionerId: immutable',
+            };
+          }
+          if ('instanceId' in pbObj) {
+            return {
+              ok: false,
+              error: 'cannot patch provisionedBy.instanceId: immutable',
+            };
+          }
+        }
+      }
+      if (!MUTABLE_SERVICE_FIELDS.has(key)) {
+        return { ok: false, error: `cannot patch ${key}: unknown field` };
+      }
+    }
+    const updated = await serviceRegistry.update(id, patchObj as any);
+    return { ok: true, data: { service: updated } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const removeServiceHandler: ToolHandler = async (args) => {
+  try {
+    const { id } = (args ?? {}) as { id?: unknown };
+    if (typeof id !== 'string' || id.length === 0) {
+      return { ok: false, error: 'id is required and must be a non-empty string' };
+    }
+    const existing = await serviceRegistry.get(id);
+    if (!existing) {
+      return { ok: false, error: 'service not found: ' + id };
+    }
+    await serviceRegistry.remove(id);
+    try {
+      await serviceRegistry.clearToken(id);
+    } catch {
+      /* token clear is best-effort */
+    }
+    return { ok: true, data: { removed: id } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const setServiceTokenHandler: ToolHandler = async (args) => {
+  try {
+    const { id, token } = (args ?? {}) as { id?: unknown; token?: unknown };
+    if (typeof id !== 'string' || id.length === 0) {
+      return { ok: false, error: 'id is required and must be a non-empty string' };
+    }
+    if (typeof token !== 'string' || token.length === 0) {
+      return { ok: false, error: 'token is required and must be a non-empty string' };
+    }
+    const existing = await serviceRegistry.get(id);
+    if (!existing) {
+      return { ok: false, error: 'service not found: ' + id };
+    }
+    await serviceRegistry.setToken(id, token);
+    return { ok: true, data: { id, tokenSet: true } };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
@@ -1015,6 +1270,7 @@ const callServiceHandler: ToolHandler = async (args) => {
     if (
       service.kind !== 'provisioner' &&
       service.kind !== 'provisioned-host' &&
+      (service.kind as string) !== 'custom' &&
       !service.capabilities.includes(operation)
     ) {
       return {
@@ -1024,6 +1280,19 @@ const callServiceHandler: ToolHandler = async (args) => {
           'click Discover on the service in the Services drawer to refresh ' +
           'its capabilities from the host, then retry.',
       };
+    }
+    if ((service.kind as string) === 'custom') {
+      const declared = service.operations ?? {};
+      if (!Object.prototype.hasOwnProperty.call(declared, operation)) {
+        const known = Object.keys(declared).join(', ') || '(none)';
+        return {
+          ok: false,
+          error:
+            `unknown custom operation: ${operation} (declared: ${known}). ` +
+            'Custom services only accept operations declared in their ' +
+            'operations map — call listServiceKinds() for the shape.',
+        };
+      }
     }
     // NOTE: provisioned-host services are gated by callService() itself
     // (which checks service.capabilities against the operation name). The
@@ -1080,6 +1349,7 @@ const callServiceHandler: ToolHandler = async (args) => {
       if (
         service.kind !== 'provisioner' &&
         service.kind !== 'provisioned-host' &&
+        (service.kind as string) !== 'custom' &&
         !service.capabilities.includes(operation)
       ) {
         return {
@@ -1089,6 +1359,19 @@ const callServiceHandler: ToolHandler = async (args) => {
             'click Discover on the service in the Services drawer to refresh ' +
             'its capabilities from the host, then retry.',
         };
+      }
+      if ((service.kind as string) === 'custom') {
+        const declared = service.operations ?? {};
+        if (!Object.prototype.hasOwnProperty.call(declared, operation)) {
+          const known = Object.keys(declared).join(', ') || '(none)';
+          return {
+            ok: false,
+            error:
+              `unknown custom operation: ${operation} (declared: ${known}). ` +
+              'Custom services only accept operations declared in their ' +
+              'operations map — call listServiceKinds() for the shape.',
+          };
+        }
       }
       return {
         ok: true,
@@ -1239,6 +1522,280 @@ const discoverServiceHandler: ToolHandler = async (args) => {
     return {
       ok: true,
       data: { ...res.data, capabilities: caps, rawCapabilities: rawCaps },
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+type StateNoteMap = Record<string, { value: string; updatedAt: number }>;
+
+async function readStateNotes(): Promise<StateNoteMap> {
+  const settings = await getSettings();
+  const notes = settings.stateNotes;
+  if (!notes || typeof notes !== 'object') return {};
+  return { ...notes };
+}
+
+async function writeStateNotes(notes: StateNoteMap): Promise<void> {
+  await setSettings({ stateNotes: notes });
+}
+
+const updateStateNoteHandler: ToolHandler = async (args) => {
+  try {
+    const { key, value } = (args ?? {}) as { key?: unknown; value?: unknown };
+    if (typeof key !== 'string' || key.length === 0) {
+      return { ok: false, error: 'key is required and must be a non-empty string' };
+    }
+    if (typeof value !== 'string') {
+      return { ok: false, error: 'value is required and must be a string' };
+    }
+    const notes = await readStateNotes();
+    notes[key] = { value, updatedAt: Date.now() };
+    await writeStateNotes(notes);
+    return { ok: true, data: { key, value, updatedAt: notes[key].updatedAt } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const getStateNoteHandler: ToolHandler = async (args) => {
+  try {
+    const { key } = (args ?? {}) as { key?: unknown };
+    const notes = await readStateNotes();
+    if (typeof key === 'string' && key.length > 0) {
+      const entry = notes[key];
+      if (!entry) {
+        return { ok: false, error: 'state note not found: ' + key };
+      }
+      return { ok: true, data: { key, ...entry } };
+    }
+    return { ok: true, data: notes };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+const clearStateNoteHandler: ToolHandler = async (args) => {
+  try {
+    const { key } = (args ?? {}) as { key?: unknown };
+    const notes = await readStateNotes();
+    if (typeof key === 'string' && key.length > 0) {
+      if (!(key in notes)) {
+        return { ok: false, error: 'state note not found: ' + key };
+      }
+      delete notes[key];
+      await writeStateNotes(notes);
+      return { ok: true, data: { cleared: [key] } };
+    }
+    const cleared = Object.keys(notes);
+    await writeStateNotes({});
+    return { ok: true, data: { cleared } };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+// ── getRecentCalls: queryable archive of this chat's tool calls ──────────
+// The AI's own memory of what it did. Reads the persisted chat record (the
+// same data the UI renders) and returns compact summaries of past tool calls
+// so the model can cross-check its memory instead of re-running calls.
+//
+// The current chat id is set by chat.tsx before each runBridge call via
+// setCurrentChatId() (module-level context). Falls back to the most recently
+// updated chat when unset.
+let currentChatId: string | null = null;
+
+export function setCurrentChatId(id: string | null): void {
+  currentChatId = id;
+}
+
+export function getCurrentChatId(): string | null {
+  return currentChatId;
+}
+
+const RECENT_CALLS_DEFAULT_LIMIT = 10;
+const RECENT_CALLS_MAX_LIMIT = 50;
+const RECENT_CALLS_PREVIEW_CHARS = 200;
+const RECENT_CALLS_FULL_RESULT_BYTES = 4000;
+const RECENT_CALLS_TOTAL_BUDGET_BYTES = 10000;
+
+function truncateString(s: string, max: number): string {
+  if (s.length <= max) return s;
+  return s.slice(0, max);
+}
+
+function truncateArgsSummary(
+  args: unknown,
+  maxChars = RECENT_CALLS_PREVIEW_CHARS,
+): unknown {
+  if (args === undefined || args === null) return args;
+  if (typeof args === 'string') return truncateString(args, maxChars);
+  if (typeof args !== 'object') return args;
+  // Shallow-clone and truncate string values so the summary stays compact.
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args as Record<string, unknown>)) {
+    if (typeof v === 'string') {
+      out[k] = truncateString(v, maxChars);
+    } else if (Array.isArray(v)) {
+      out[k] = v.map((item) =>
+        typeof item === 'string' ? truncateString(item, maxChars) : item,
+      );
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+const getRecentCallsHandler: ToolHandler = async (args) => {
+  try {
+    const {
+      limit,
+      toolName,
+      service,
+      sinceMs,
+      includeResults,
+      chatId,
+    } = (args ?? {}) as {
+      limit?: unknown;
+      toolName?: unknown;
+      service?: unknown;
+      sinceMs?: unknown;
+      includeResults?: unknown;
+      chatId?: unknown;
+    };
+
+    const limitNum =
+      typeof limit === 'number' && Number.isFinite(limit) && limit > 0
+        ? Math.min(Math.floor(limit), RECENT_CALLS_MAX_LIMIT)
+        : RECENT_CALLS_DEFAULT_LIMIT;
+    const filterToolName =
+      typeof toolName === 'string' && toolName.length > 0 ? toolName : null;
+    const filterService =
+      typeof service === 'string' && service.length > 0 ? service : null;
+    const filterSince =
+      typeof sinceMs === 'number' && Number.isFinite(sinceMs) ? sinceMs : null;
+    const wantFull = includeResults === true;
+
+    // Resolve the chat record: explicit chatId param → module-level context →
+    // most recently updated chat.
+    let record: ChatRecord | null = null;
+    const explicitId =
+      typeof chatId === 'string' && chatId.length > 0 ? chatId : null;
+    if (explicitId) {
+      record = await getChat(explicitId);
+    } else if (currentChatId) {
+      record = await getChat(currentChatId);
+    }
+    if (!record) {
+      const all = await listChats();
+      record = all.length > 0 ? all[0] : null;
+    }
+    if (!record) {
+      return {
+        ok: true,
+        data: { calls: [], totalMatched: 0, truncated: false },
+      };
+    }
+
+    // Collect every tool call from every message, newest first. Messages are
+    // stored oldest→newest; iterate in reverse so the newest calls come first.
+    interface Collected {
+      ts: number;
+      toolName: string;
+      ok: boolean;
+      args: Record<string, unknown>;
+      result: { ok: boolean; data?: unknown; error?: string };
+    }
+    const collected: Collected[] = [];
+    const msgs = record.messages ?? [];
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      const m = msgs[i];
+      if (!m.toolCalls || m.toolCalls.length === 0) continue;
+      // Within a message, later tool calls are newer.
+      for (let j = m.toolCalls.length - 1; j >= 0; j -= 1) {
+        const tc = m.toolCalls[j];
+        const r = tc.result as
+          | { ok?: boolean; data?: unknown; error?: string }
+          | undefined;
+        // Skip entries whose result is still the literal 'pending' string
+        // (the UI placeholder before the tool ran).
+        if (r === ('pending' as unknown)) continue;
+        const ok = r?.ok === true;
+        const callArgs =
+          tc.args && typeof tc.args === 'object' && !Array.isArray(tc.args)
+            ? (tc.args as Record<string, unknown>)
+            : {};
+        collected.push({
+          ts: m.ts ?? 0,
+          toolName: tc.name,
+          ok,
+          args: callArgs,
+          result: {
+            ok,
+            data: r?.data,
+            error: r?.error,
+          },
+        });
+      }
+    }
+
+    // Apply filters.
+    const matched = collected.filter((c) => {
+      if (filterToolName && c.toolName !== filterToolName) return false;
+      if (filterService) {
+        if (c.toolName !== 'callService') return false;
+        const sid = c.args.id ?? c.args.serviceId;
+        if (String(sid ?? '') !== filterService) return false;
+      }
+      if (filterSince !== null && c.ts < filterSince) return false;
+      return true;
+    });
+
+    const totalMatched = matched.length;
+    const truncated = totalMatched > limitNum;
+    const slice = matched.slice(0, limitNum);
+
+    // Build summary rows, respecting the total response budget.
+    const calls: Array<Record<string, unknown>> = [];
+    let budgetUsed = 0;
+    for (const c of slice) {
+      const resultJson = JSON.stringify(c.result);
+      const resultSizeBytes = resultJson.length;
+      const row: Record<string, unknown> = {
+        ts: c.ts,
+        toolName: c.toolName,
+        ok: c.ok,
+        argsSummary: truncateArgsSummary(c.args),
+        resultPreview: truncateString(resultJson, RECENT_CALLS_PREVIEW_CHARS),
+      };
+      if (resultSizeBytes > RECENT_CALLS_PREVIEW_CHARS) {
+        row.resultSizeBytes = resultSizeBytes;
+      }
+      if (wantFull) {
+        if (resultSizeBytes > RECENT_CALLS_FULL_RESULT_BYTES) {
+          row.result = truncateString(resultJson, RECENT_CALLS_FULL_RESULT_BYTES);
+          row.resultTruncated = true;
+        } else {
+          row.result = c.result;
+        }
+      }
+      const rowSize = JSON.stringify(row).length;
+      if (budgetUsed + rowSize > RECENT_CALLS_TOTAL_BUDGET_BYTES && calls.length > 0) {
+        break;
+      }
+      budgetUsed += rowSize;
+      calls.push(row);
+    }
+
+    return {
+      ok: true,
+      data: {
+        calls,
+        totalMatched,
+        truncated: truncated || calls.length < slice.length,
+      },
     };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -1521,6 +2078,19 @@ export const TOOLS: ToolDef[] = [
     handler: createSandboxHandler,
   },
   {
+    name: 'getSandboxApi',
+    description:
+      'Return the full sandbox ctx capability surface: every ctx method and ' +
+      'namespace (ctx.fs.read/readBinary/readRange/write/list/stat, ctx.fetch, ' +
+      'ctx.audio.decode, ctx.service.call, ctx.progress, ctx.log, ' +
+      'ctx.checkpoint, ctx.params, ctx.resumeData), the permission each ' +
+      'requires, and the script format constraints. Call this BEFORE authoring ' +
+      'a sandbox — method names are strict (write, not writeText; read, not ' +
+      'readText). Never guess a ctx method name.',
+    parameters: { type: 'object', properties: {}, required: [] },
+    handler: getSandboxApiHandler,
+  },
+  {
     name: 'mountLocalFolder',
     description:
       'NOT available via tool call — mounting a local folder requires a user ' +
@@ -1678,6 +2248,17 @@ export const TOOLS: ToolDef[] = [
     handler: getRunningTasksHandler,
   },
   {
+    name: 'listServiceKinds',
+    description:
+      'Describe the Service kinds the workbench supports (host, provisioner, ' +
+      'provisioned-host, custom) and the operations each one accepts. Call ' +
+      'this BEFORE registering a new service so you pick the right kind. ' +
+      'A service that does not conform to host/provisioner must be registered ' +
+      'as kind "custom" with an operations map.',
+    parameters: { type: 'object', properties: {}, required: [] },
+    handler: listServiceKindsHandler,
+  },
+  {
     name: 'listServices',
     description:
       'List all registered services (host protocol endpoints). Returns an array ' +
@@ -1690,10 +2271,12 @@ export const TOOLS: ToolDef[] = [
     name: 'installService',
     description:
       'Register a new service endpoint. Requires id, name, baseUrl. Optional: ' +
-      'description, kind ("host"|"peer"|"external-api"), owner ' +
-      '("self"|"peer"|"third-party"), capabilities (array of operation names ' +
-      'like "workspaces.list", "exec.run", "files.read", "serve.start", ' +
-      '"audit.list"), protocolVersion, tokenRef. Fails if a service with the ' +
+      'description, kind ("host"|"peer"|"external-api"|"provisioner"|' +
+      '"provisioned-host"|"custom"), owner ("self"|"peer"|"third-party"), ' +
+      'capabilities (array of operation names like "workspaces.list", ' +
+      '"exec.run", "files.read", "serve.start", "audit.list"), ' +
+      'protocolVersion, tokenRef. For kind "custom" you MUST pass an ' +
+      'operations map — see listServiceKinds(). Fails if a service with the ' +
       'same id already exists.',
     parameters: {
       type: 'object',
@@ -1703,8 +2286,20 @@ export const TOOLS: ToolDef[] = [
         description: { type: 'string', description: 'One-sentence purpose.' },
         kind: {
           type: 'string',
-          enum: ['host', 'peer', 'external-api', 'provisioner', 'provisioned-host'],
-          description: 'Service kind. Default "host".',
+          enum: ['host', 'peer', 'external-api', 'provisioner', 'provisioned-host', 'custom'],
+          description:
+            'Service kind. Default "host". Use "custom" for a service that ' +
+            'does not conform to the host/provisioner protocol — then pass ' +
+            'an operations map.',
+        },
+        operations: {
+          type: 'object',
+          description:
+            'For kind "custom": a map of operation name -> ' +
+            '{ method, path, op?, query?, bodyFrom? }. `op` is injected into ' +
+            'the POST body as {op: "<name>", ...args}. Path supports {arg} ' +
+            'interpolation. When omitted, capabilities is derived from the ' +
+            'operation names.',
         },
         baseUrl: {
           type: 'string',
@@ -1735,6 +2330,68 @@ export const TOOLS: ToolDef[] = [
     handler: installServiceHandler,
   },
   {
+    name: 'updateService',
+    description:
+      'Patch an existing service record. Requires id and patch (a partial ' +
+      'Service object). Only mutable fields are allowed: name, description, ' +
+      'baseUrl, owner, capabilities, operations, status, lastSeenAt, ' +
+      'protocolVersion, provisionedBy, costEstimate. Immutable fields (id, ' +
+      'kind, tokenRef, addedAt, provisionedBy.provisionerId, ' +
+      'provisionedBy.instanceId) are rejected with "cannot patch <field>: ' +
+      'immutable". Does NOT touch the stored token — use setServiceToken for ' +
+      'that. Use this after a serve restart to patch baseUrl to the new port ' +
+      'instead of asking the user to re-register. Returns { service }.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Service id to patch.' },
+        patch: {
+          type: 'object',
+          description:
+            'Partial Service object with only mutable fields: name, ' +
+            'description, baseUrl, owner, capabilities, operations, status, ' +
+            'lastSeenAt, protocolVersion, provisionedBy, costEstimate.',
+        },
+      },
+      required: ['id', 'patch'],
+    },
+    handler: updateServiceHandler,
+  },
+  {
+    name: 'removeService',
+    description:
+      'Remove a service record from the registry and clear its stored token. ' +
+      'Requires id. Returns { removed: id }. Use only when the record is ' +
+      'fundamentally wrong or the service is gone — for field changes use ' +
+      'updateService instead.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Service id to remove.' },
+      },
+      required: ['id'],
+    },
+    handler: removeServiceHandler,
+  },
+  {
+    name: 'setServiceToken',
+    description:
+      'Store the bearer token for a service in the settings store (under the ' +
+      'record\'s tokenRef, or "svc:<id>" when tokenRef is empty). Requires id ' +
+      'and token. Verifies the service exists (fails if not). Does NOT verify ' +
+      'the token by making a request — it just stores it. Returns ' +
+      '{ id, tokenSet: true }.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Service id.' },
+        token: { type: 'string', description: 'Bearer token to store.' },
+      },
+      required: ['id', 'token'],
+    },
+    handler: setServiceTokenHandler,
+  },
+  {
     name: 'callService',
     description:
       'Call an operation on a registered service. Requires id (service id) and ' +
@@ -1756,7 +2413,10 @@ export const TOOLS: ToolDef[] = [
         id: { type: 'string', description: 'Service id.' },
         operation: {
           type: 'string',
-          description: 'Operation name, e.g. "workspaces.list" or "exec.run".',
+          description:
+            'Operation name, e.g. "workspaces.list" or "exec.run". For a ' +
+            'service of kind "custom", this must be a key of the service\'s ' +
+            'operations map (see listServiceKinds()).',
         },
         args: {
           type: 'object',
@@ -1838,6 +2498,57 @@ export const TOOLS: ToolDef[] = [
       required: ['id'],
     },
     handler: checkServiceHandler,
+  },
+  {
+    name: 'getRecentCalls',
+    description:
+      'Query this chat\'s own tool-call history and return compact summaries ' +
+      'of past tool calls. Use this to recall what a previous tool call ' +
+      'returned instead of re-running it. Params: limit (default 10, max 50), ' +
+      'toolName (filter by tool name, e.g. "files.write" or "exec.run"), ' +
+      'service (filter by callService serviceId — only applies when toolName ' +
+      'is "callService"), sinceMs (only calls newer than this unix ms ' +
+      'timestamp), includeResults (default false — return full result JSON ' +
+      'instead of a 200-char preview). Returns { calls: [{ ts, toolName, ok, ' +
+      'argsSummary, resultPreview, resultSizeBytes?, result? }], totalMatched, ' +
+      'truncated }.',
+    parameters: {
+      type: 'object',
+      properties: {
+        limit: {
+          type: 'number',
+          description: 'Max number of calls to return (default 10, max 50).',
+        },
+        toolName: {
+          type: 'string',
+          description:
+            'Filter by tool name, e.g. "files.write", "exec.run", "callService".',
+        },
+        service: {
+          type: 'string',
+          description:
+            'Filter by callService serviceId (only applies when toolName is ' +
+            '"callService").',
+        },
+        sinceMs: {
+          type: 'number',
+          description: 'Only include calls newer than this unix ms timestamp.',
+        },
+        includeResults: {
+          type: 'boolean',
+          description:
+            'If true, include the full result JSON (truncated to 4000 bytes). ' +
+            'Default false — a 200-char preview only.',
+        },
+        chatId: {
+          type: 'string',
+          description:
+            'Optional chat id to query. Defaults to the current chat.',
+        },
+      },
+      required: [],
+    },
+    handler: getRecentCallsHandler,
   },
   {
     name: 'getServiceCallTrace',
@@ -1966,6 +2677,55 @@ export const TOOLS: ToolDef[] = [
       required: ['provisionerId', 'instanceId'],
     },
     handler: destroyHostHandler,
+  },
+  {
+    name: 'updateStateNote',
+    description:
+      'Set or update a working-memory state note (persists across turns). ' +
+      'Requires key (short identifier, e.g. "vm:hello") and value (one-line ' +
+      'fact, e.g. "running pid 19937, cursor 56, banner clean"). Use this ' +
+      'after changing system state (creating, starting, writing, deleting) so ' +
+      'the next turn knows what is true. Keep notes short — one line per fact.',
+    parameters: {
+      type: 'object',
+      properties: {
+        key: { type: 'string', description: 'Short note key, e.g. "vm:hello".' },
+        value: { type: 'string', description: 'One-line fact to remember.' },
+      },
+      required: ['key', 'value'],
+    },
+    handler: updateStateNoteHandler,
+  },
+  {
+    name: 'getStateNote',
+    description:
+      'Read working-memory state notes. Pass key to read one entry, or omit ' +
+      'key to return all notes as a map of { key: { value, updatedAt } }. ' +
+      'Read these before planning — they record what was true at the end of ' +
+      'previous turns.',
+    parameters: {
+      type: 'object',
+      properties: {
+        key: { type: 'string', description: 'Optional note key to read.' },
+      },
+      required: [],
+    },
+    handler: getStateNoteHandler,
+  },
+  {
+    name: 'clearStateNote',
+    description:
+      'Remove a working-memory state note. Pass key to clear one entry, or ' +
+      'omit key to clear all notes. Use when a note is obsolete — stale notes ' +
+      'are worse than no notes.',
+    parameters: {
+      type: 'object',
+      properties: {
+        key: { type: 'string', description: 'Optional note key to clear.' },
+      },
+      required: [],
+    },
+    handler: clearStateNoteHandler,
   },
   {
     name: 'probeServeViaProxy',

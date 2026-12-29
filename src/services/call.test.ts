@@ -107,3 +107,87 @@ describe('callService capability gating', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe('callService custom kind', () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(async () => {
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+    await serviceRegistry.register({
+      id: 'vmd',
+      name: 'hauki-vmd',
+      description: 'custom rpc service',
+      kind: 'custom',
+      baseUrl: 'http://localhost:8766',
+      owner: 'self',
+      capabilities: ['ping', 'getThing'],
+      addedAt: Date.now(),
+      status: 'unchecked',
+      tokenRef: '',
+      operations: {
+        ping: { method: 'POST', path: '/', op: 'ping' },
+        getThing: { method: 'GET', path: '/things/{id}', query: ['verbose'] },
+      },
+    });
+  });
+
+  it('rejects an operation not in the operations map', async () => {
+    const res = await callService('vmd', 'nope', {});
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain('unknown custom operation');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('injects {op, ...args} into the POST body', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const res = await callService('vmd', 'ping', { hello: 'world' });
+    expect(res.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://localhost:8766/');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ op: 'ping', hello: 'world' });
+  });
+
+  it('interpolates {arg} in the path and appends query params', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ id: 'abc' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const res = await callService('vmd', 'getThing', {
+      id: 'abc',
+      verbose: true,
+    });
+    expect(res.ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://localhost:8766/things/abc?verbose=true');
+    expect(init.method).toBe('GET');
+    expect(init.body).toBeUndefined();
+  });
+
+  it('attaches a bearer token when one is stored', async () => {
+    const { setSettings } = await import('../shared/settings');
+    (setSettings as any).mockResolvedValue(undefined);
+    await serviceRegistry.update('vmd', { tokenRef: 'svc:vmd' });
+    const { getSettings } = await import('../shared/settings');
+    (getSettings as any).mockResolvedValue({ serviceTokens: { vmd: 'tok123' } });
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const res = await callService('vmd', 'ping', {});
+    expect(res.ok).toBe(true);
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init.headers.authorization).toBe('Bearer tok123');
+  });
+});
